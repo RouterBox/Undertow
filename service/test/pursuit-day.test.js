@@ -84,7 +84,7 @@ function dreamerHarness({ neurons, domains = {}, flashResults, namespace }) {
     session,
     runCypher: r.runCypher,
     callAnthropic: async () => ({
-      model: 'claude-sonnet-5',
+      model: 'claude-sonnet-5-5',
       response: { content: [{ text: JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: flashResults }) }] }
     }),
     embedNeuron: async () => {}, randomUUID: () => 'u',

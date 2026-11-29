@@ -25,7 +25,7 @@ function harness({ flashResults, feedback, domains = {}, neurons = ['A', 'B', 'C
     session,
     runCypher: async (q, p) => { calls.push({ q, p }); return []; },
     callAnthropic: async () => ({
-      model: 'claude-sonnet-5',
+      model: 'claude-sonnet-5-5',
       response: { content: [{ text: JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: flashResults }) }] }
     }),
     embedNeuron: async () => {}, randomUUID: () => 'u',

@@ -45,7 +45,7 @@ async function dreamerPursuit(score, { alreadyReinforced = false } = {}) {
     session,
     runCypher: async (q, p) => { calls.push({ q, p }); return []; },
     callAnthropic: async () => ({
-      model: 'claude-sonnet-5',
+      model: 'claude-sonnet-5-5',
       response: { content: [{ text: JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: [{ flash_text: 'A: flash A', status: 'pursued' }] }) }] }
     }),
     embedNeuron: async () => {}, randomUUID: () => 'u',

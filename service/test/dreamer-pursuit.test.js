@@ -23,7 +23,7 @@ function harness({ entries, responses, feedback }) {
       const r = responses.shift();
       if (r === null || r === undefined) return null;
       const text = typeof r === 'string' ? r : JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: r });
-      return { model: 'claude-sonnet-5', response: { content: [{ text }] } };
+      return { model: 'claude-sonnet-5-5', response: { content: [{ text }] } };
     },
     embedNeuron: async () => {}, randomUUID: () => 'u',
     isDaemonEnabled: () => false, getDaemonConfig: () => ({}),
@@ -323,7 +323,7 @@ test('a throw from the judge call releases the claim', async () => {
 
 test('a malformed response object releases the claim', async () => {
   const h = harness({ entries: [haikuEntry(['kettle flash'], ['A'])], responses: [] });
-  h.deps.callAnthropic = async () => ({ model: 'claude-sonnet-5', response: {} });
+  h.deps.callAnthropic = async () => ({ model: 'claude-sonnet-5-5', response: {} });
   await assert.rejects(handleSummarize(h.deps));
   assert.equal(h.session.pendingFlashes[0].judging, false);
 });

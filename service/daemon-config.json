@@ -19,7 +19,7 @@
     },
     "wonder": {
       "enabled": true,
-      "model": "claude-sonnet-5",
+      "model": "claude-sonnet-5-5",
       "maxCandidates": 10,
       "stalenessMinutes": 10
     },
