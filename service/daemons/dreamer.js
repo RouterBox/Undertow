@@ -10,6 +10,7 @@ import { supersedeNeuron } from '../supersede.js';
 import { stripUndertowInjections } from '../strip-injections.js';
 import { coerceNodeType } from './gobble.js';
 import { verdictToOutcome, flagNeuronForReview, applyVerdictToNeuron } from './curated.js';
+import { mapCwdToProject } from './impulse.js';
 import { gateRun } from '../downstream-gate.js';
 import { recordPursuitDay } from '../pursuit-day.js';
 import { HELD_NAMESPACE, durableKind, nodeTypeForKind, countHeld, heldUpdateName, packConnections } from '../held.js';
@@ -384,6 +385,11 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   const ns = req_body.namespace ?? session.namespace ?? null;
   if (ns) session.namespace = ns;
 
+  // New neurons carry the session's project. Impulse sets it on a query; a
+  // session whose prompts never reached Impulse still has a cwd here.
+  if (cwd && !session.currentProject) session.currentProject = mapCwdToProject(cwd);
+  const project = session.currentProject || 'general';
+
   // Read transcript if available
   let transcript = '';
   let paragraphs = [];
@@ -610,7 +616,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
               source: 'conversation', decay_score: 50, base_score: 50,
               times_surfaced: 0, times_pursued: 0, times_dismissed: 0,
               created_at: datetime(), last_surfaced: datetime(),
-              namespace: $ns,
+              project: $project, namespace: $ns,
               origin_session: $originSession, origin_kind: $originKind, durable_kind: $durableKind,
               event_date: CASE WHEN $eventDate IS NULL THEN NULL ELSE date($eventDate) END
             })
@@ -618,7 +624,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
           uid, name: insight.name,
           type: agentSession ? nodeTypeForKind(kind) : coerceNodeType(insight.node_type, 'insight'),
           tier: insight.tier || 'T2_working', flash: insight.flash_summary,
-          body: insight.body || '', ns: insightNs, eventDate,
+          body: insight.body || '', project, ns: insightNs, eventDate,
           originSession: session_id || null, originKind: agentSession ? 'agent' : (holdUnknown ? 'unknown' : 'human'), durableKind: kind
         });
         // A held insight of unknown origin keeps the connections it offered as
@@ -700,9 +706,9 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
                 source: 'conversation', decay_score: 50, base_score: 50,
                 times_surfaced: 0, times_pursued: 0, times_dismissed: 0,
                 created_at: datetime(), last_surfaced: datetime(),
-                namespace: $ns
+                project: $project, namespace: $ns
               })
-            `, { name: topic, uid: randomUUID(), ns });
+            `, { name: topic, uid: randomUUID(), project, ns });
         }
       }
 
