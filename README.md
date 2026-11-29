@@ -222,7 +222,7 @@ export async function createMessage({ model, system, userContent, maxTokens, thi
 }
 ```
 
-`thinking` is `undefined`, `{ type: 'disabled' }` or, for `claude-sonnet-5-5`, `{ type: 'between_tools' }`, and can be ignored by backends without a thinking mode. Throw an error with `status = 429` or `529` to get Undertow's built-in retry and model fallback. Set the `UNDERTOW_*_MODEL` variables to model ids your backend understands.
+`thinking` is `undefined`, `{ type: 'disabled' }` or, for `claude-sonnet-5-5`, `{ type: 'between_tools' }`, and can be ignored by backends without a thinking mode. Throw an error with `status = 429` or `529` to get Undertow's built-in retry and model fallback. Throw an error with `connection = true` when the backend could not be reached at all (no HTTP reply), so a turn summary that failed that way is retried later instead of dropped. Set the `UNDERTOW_*_MODEL` variables to model ids your backend understands.
 
 ### Local embeddings
 

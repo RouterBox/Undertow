@@ -27,6 +27,9 @@
 // { type: 'between_tools' } (see thinkingOff); providers without a
 // thinking concept can ignore it. To get the built-in retry/fallback, throw an
 // error with `status = 429` (rate limited) or `status = 529` (overloaded).
+// To have a failed turn summary retried later, throw an error with
+// `connection = true` when the backend could not be reached (no HTTP reply:
+// refused, reset, DNS, timeout); see isConnectionError.
 // An optional `export const name = '...'` labels the provider in logs.
 
 import Anthropic from '@anthropic-ai/sdk';
@@ -129,14 +132,34 @@ export function getProvider() {
 /** Test hook: drop the cached provider. */
 export function resetProvider() { providerPromise = null; }
 
+/** Thrown by callLLM, only when asked to (throwOnConnectionError), when the provider could not be reached. */
+export class LLMConnectionError extends Error {
+  constructor(message) { super(message); this.name = 'LLMConnectionError'; }
+}
+
+/**
+ * True when the provider never got an HTTP reply: the Anthropic SDK's
+ * APIConnectionError ("Connection error.") and its timeout subclass ("Request
+ * timed out."), or a custom provider's error marked `connection = true`.
+ * An error with an HTTP status (400, 429, 529, ...) is never one.
+ */
+export function isConnectionError(e) {
+  if (e?.status !== undefined) return false;
+  return e instanceof Anthropic.APIConnectionError || e?.connection === true;
+}
+
 /**
  * Resilient call with retry + model fallback. Returns { response, model } or
  * null on failure (callers treat null as "no answer"). Callers read
  * response.content[0].text, so text blocks are moved to the front.
  *
+ * A caller that must tell a connection failure from any other passes
+ * throwOnConnectionError: the failure is logged as usual, then thrown as
+ * LLMConnectionError instead of returned as null. Every other failure is null.
+ *
  * Signature matches the historical callAnthropic(model, system, userContent, maxTokens).
  */
-export async function callLLM(model, system, userContent, maxTokens = 500, { log = () => {}, provider } = {}) {
+export async function callLLM(model, system, userContent, maxTokens = 500, { log = () => {}, provider, throwOnConnectionError = false } = {}) {
   const maxRetries = 2;
   const fallbackModel = resolveModel('fallback');
   let currentModel = model;
@@ -188,6 +211,7 @@ export async function callLLM(model, system, userContent, maxTokens = 500, { log
         }
       } else {
         log('api', 'error', `${currentModel}: ${e.message}`);
+        if (throwOnConnectionError && isConnectionError(e)) throw new LLMConnectionError(e.message);
         return null;
       }
     }

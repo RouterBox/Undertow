@@ -99,6 +99,32 @@ test('callLLM: non-retryable error returns null', async () => {
   assert.equal(await callLLM('claude-haiku-5-5', 's', 'u', 10, { provider }), null);
 });
 
+test('callLLM: a connection failure is null, or thrown as LLMConnectionError when the caller asks', async () => {
+  const { default: Anthropic } = await import('@anthropic-ai/sdk');
+  const { LLMConnectionError, isConnectionError } = await import('../llm.js');
+  const failing = (e) => ({ async createMessage() { throw e; } });
+  const sdkConnection = new Anthropic.APIConnectionError({});
+  const sdkTimeout = new Anthropic.APIConnectionTimeoutError();
+  const custom = Object.assign(new Error('socket hang up'), { connection: true });
+  const badRequest = Object.assign(new Error('bad request'), { status: 400 });
+  assert.equal(sdkConnection.message, 'Connection error.');
+  assert.equal(sdkTimeout.message, 'Request timed out.');
+
+  for (const e of [sdkConnection, sdkTimeout, custom]) {
+    assert.equal(isConnectionError(e), true);
+    // Default: null, as every caller but Dreamer's summarize expects.
+    assert.equal(await callLLM('claude-haiku-5-5', 's', 'u', 10, { provider: failing(e) }), null);
+    await assert.rejects(
+      callLLM('claude-haiku-5-5', 's', 'u', 10, { provider: failing(e), throwOnConnectionError: true }),
+      err => err instanceof LLMConnectionError && err.message === e.message
+    );
+  }
+  // An HTTP error is never a connection failure, whatever the caller asks.
+  assert.equal(isConnectionError(badRequest), false);
+  assert.equal(isConnectionError(Object.assign(new Error('Overloaded'), { status: 529 })), false);
+  assert.equal(await callLLM('claude-haiku-5-5', 's', 'u', 10, { provider: failing(badRequest), throwOnConnectionError: true }), null);
+});
+
 test('callLLM: overloaded twice falls back to the query model', async () => {
   const models = [];
   const provider = {
