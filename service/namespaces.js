@@ -20,6 +20,26 @@ export function livePredicate(alias) {
   return `(${nsPredicate(alias)} AND ${alias}.superseded IS NULL)`;
 }
 
+/**
+ * A vector index query returns its top K over every embedded node; nodes that
+ * are not live (held, other namespaces, superseded) take slots before any
+ * WHERE can drop them. So ask the index for K * VECTOR_OVERFETCH and cap at K
+ * after the filter. Live neurons are roughly a third of embedded nodes.
+ */
+export const VECTOR_OVERFETCH = 4;
+
+/**
+ * Cypher opening of a vector search over $embedding: yields the `k` nearest
+ * nodes that pass `predicate`, as `n` and `vectorScore`.
+ */
+export function vectorTopK(k, predicate) {
+  return `CALL db.index.vector.queryNodes('neuron_embedding', ${k * VECTOR_OVERFETCH}, $embedding)
+          YIELD node, score
+          WITH node AS n, score AS vectorScore
+          WHERE ${predicate}
+          WITH n, vectorScore ORDER BY vectorScore DESC LIMIT ${k}`;
+}
+
 /** Sanitize a client-supplied namespace. Returns a clean string or null (live). */
 export function sanitizeNamespace(v) {
   if (typeof v !== 'string') return null;
