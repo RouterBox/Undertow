@@ -4,7 +4,7 @@
 import { resolveModel } from '../llm.js';
 import neo4j from 'neo4j-driver';
 import { lexicalSearch } from './lexical.js';
-import { nsPredicate, livePredicate } from '../namespaces.js';
+import { nsPredicate, livePredicate, vectorTopK } from '../namespaces.js';
 import { parseCuratedSelection, formatCuratedBlock, MAX_CURATED_PICKS } from './curated.js';
 
 // --- Project helpers ---
@@ -205,10 +205,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
     // Vector daemon (primary) or keyword daemon (fallback)
     promptEmbedding
       ? runCypher(`
-          CALL db.index.vector.queryNodes('neuron_embedding', 25, $embedding)
-          YIELD node, score
-          WITH node AS n, score AS vectorScore
-          WHERE ${livePredicate('n')}
+          ${vectorTopK(25, livePredicate('n'))}
           WITH n, vectorScore,
                // Topology-aware decay: bridge nodes decay slower
                (CASE n.tier
@@ -370,10 +367,8 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
           const sqEmb = embeddingsAvailable() ? await getEmbedding(sq.substring(0, 300)).catch(() => null) : null;
           if (sqEmb) {
             const rows = await runCypher(`
-              CALL db.index.vector.queryNodes('neuron_embedding', 10, $embedding)
-              YIELD node, score
-              WITH node AS n, score AS vectorScore
-              WHERE ${livePredicate('n')} AND vectorScore > 0.5
+              ${vectorTopK(10, livePredicate('n'))}
+              WHERE vectorScore > 0.5
               RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
                      vectorScore * 0.7 AS score, 'subquery' AS daemon,
                      n.community_id AS community_id, n.project AS project
