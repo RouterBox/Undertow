@@ -14,7 +14,7 @@ It needs git, a POSIX shell, `grep`, `sed` and `sort` (Git Bash on Windows has t
 
 ## What it checks
 
-For every ref being pushed, the guard looks at the commits the remote does not have yet: `<remote sha>..<local sha>`, or, for a new ref, every commit that is not on a remote-tracking ref of a checked remote. In those commits it reads the **added lines** of the diff (with the path of the file they are in), the **commit message**, the **author and committer e-mail**, and the **paths** the commit adds or changes.
+For every ref being pushed, the guard looks at the commits the remote does not have yet (see [Which commits are checked](#which-commits-are-checked)). In those commits it reads the **added lines** of the diff (with the path of the file they are in), the **commit message**, the **author and committer e-mail**, and the **paths** the commit adds or changes.
 
 The push is refused when any of these appear:
 
@@ -44,7 +44,9 @@ The names that are private to a deployment must not be in the repository, so the
 
 Every push is checked unless the URL being pushed to is listed in `private-remotes`. The remote's name plays no part, so a push by URL and a remote with an unusual name are checked like any other.
 
-For a new ref, commits already on a remote-tracking ref of a checked remote are skipped (they are already public). Refs of a private remote do not count: a commit that only a private remote has is treated as new.
+## Which commits are checked
+
+For a new ref: every commit reachable from the pushed commit that is not already on a remote-tracking ref of a checked remote. For an existing ref: the same, minus what is reachable from the ref's current commit on the remote. So a branch that was rebased onto a newer upstream and is pushed again is judged on its own commits, not on the upstream commits its old tip lacked. Refs of a private remote do not count: a commit that only a private remote has is treated as new. The trade-off: the guard trusts this clone's remote-tracking refs (of every checked remote, not only the one being pushed to) as the record of what is already public. They are written by a fetch or by a push that went through, but a tracking ref that is stale, or was set by hand, can excuse a commit that is not in fact public on the remote being pushed to. New refs have always relied on this; existing refs now do too.
 
 ## It fails closed
 

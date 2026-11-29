@@ -59,10 +59,15 @@ if is_private_url "$remote_url"; then exit 0; fi
 
 # --- Which commits are new to the remote -----------------------------------
 
-# For a new ref there is no remote sha to start from: take every commit that
-# is not yet on a remote-tracking ref of a checked (non-private) remote. Refs
-# of a private remote do not count: a commit that only a private remote has is
-# new to this one.
+# The commits checked for a pushed ref are those reachable from the pushed sha
+# that are not reachable from the ref's current remote sha (when the ref
+# exists) and are not yet on a remote-tracking ref of a checked (non-private)
+# remote. The second part matters for an existing ref too: a branch rebased
+# onto a newer upstream and pushed again has, since its old tip, every upstream
+# commit the old tip lacked, and those are already public. Refs of a private
+# remote do not count: a commit that only a private remote has is new to this
+# one. The tracking refs are trusted as the record of what is already public;
+# see docs/PUSH_GUARD.md.
 remotes=$(git remote) || refuse 'git remote failed'
 exclude=
 for r in $remotes; do
@@ -80,7 +85,11 @@ while read -r lref lsha rref rsha <&3; do
     git rev-list "$lsha" --not $exclude >> "$tmp/commits.raw" 2>/dev/null \
       || refuse "cannot list the commits of $lref"
   else
-    git rev-list "$rsha..$lsha" >> "$tmp/commits.raw" 2>/dev/null \
+    # The remote's commit has to be here to be excluded; never guess without it.
+    git cat-file -e "$rsha^{commit}" 2>/dev/null \
+      || refuse "cannot list the commits of $lref since the remote's $rsha (fetch first?)"
+    # shellcheck disable=SC2086
+    git rev-list "$lsha" --not "$rsha" $exclude >> "$tmp/commits.raw" 2>/dev/null \
       || refuse "cannot list the commits of $lref since the remote's $rsha (fetch first?)"
   fi
 done 3< "$tmp/refs"
