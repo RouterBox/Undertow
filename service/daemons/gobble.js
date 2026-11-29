@@ -11,7 +11,7 @@ You receive: tool_name, tool_input (partial), tool_response (partial).
 ALWAYS SKIP (these are noise — return {"action":"skip"} immediately):
 - Read/Glob/Grep on any file (these are just lookups, not decisions)
 - Bash commands: ls, cd, pwd, which, echo, cat, head, tail, sleep, curl health checks, docker ps, git status, git log, git diff, npm install, pip install
-- TTS/speech commands (python claude_speak.py or similar)
+- TTS/speech commands (a text-to-speech script or similar)
 - Any tool call that is the agent narrating, navigating, or gathering information
 - File edits that are routine (fixing typos, import changes, formatting)
 - Test runs and their output
@@ -96,7 +96,7 @@ export function coerceNodeType(type, fallback = 'fact') {
   return VALID_NODE_TYPES.has(type) ? type : fallback;
 }
 
-async function handleIngest({ req_body, runCypher, callAnthropic, embedNeuron, getSession, randomUUID, log, writeNamespace = null }) {
+async function handleIngest({ req_body, runCypher, callAnthropic, embedNeuron, getSession, randomUUID, log, writeNamespace = null, skipCommandPatterns = [] }) {
   const body = req_body;
 
   // Claude Code hook payload uses different field names — normalize
@@ -119,9 +119,13 @@ async function handleIngest({ req_body, runCypher, callAnthropic, embedNeuron, g
 
   const inputStr = JSON.stringify(tool_input || '').substring(0, 500);
 
-  // Skip TTS/speech commands
-  if (inputStr.includes('claude_speak.py') || inputStr.includes('Claude-to-Speech')) {
-    log('ingest', 'info', `filtered (TTS): ${tool_name}`);
+  // Skip commands this deployment never wants remembered, such as the script
+  // an agent runs to speak its narration aloud (otherwise every spoken line is
+  // offered as a memory). Empty by default; list your own substrings in
+  // daemon-config.json → gobble.skipCommandPatterns (case-sensitive, matched
+  // against the first 500 characters of the tool input as JSON).
+  if (Array.isArray(skipCommandPatterns) && skipCommandPatterns.some(p => p && inputStr.includes(String(p)))) {
+    log('ingest', 'info', `filtered (skip pattern): ${tool_name}`);
     return;
   }
 

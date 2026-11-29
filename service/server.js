@@ -324,7 +324,8 @@ app.post('/undertow/ingest', async (req, res) => {
       randomUUID,
       log,
       // Observer quarantine wins; otherwise a client-declared namespace scopes the write.
-      writeNamespace: ingestTier === 'observer' ? 'quarantine' : sanitizeNamespace(req.body.namespace)
+      writeNamespace: ingestTier === 'observer' ? 'quarantine' : sanitizeNamespace(req.body.namespace),
+      skipCommandPatterns: getDaemonConfig('gobble').skipCommandPatterns
     });
   } catch (e) {
     log('ingest', 'error', e.message);
