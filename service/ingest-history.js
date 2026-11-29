@@ -20,6 +20,7 @@ import { getProvider, resolveModel } from './llm.js';
 import { randomUUID } from 'crypto';
 import { stripUndertowInjections } from './strip-injections.js';
 import { getEmbedding, isAvailable as embeddingsAvailable } from './embeddings.js';
+import { historyProject } from './history-project.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, '.env') });
@@ -144,6 +145,8 @@ async function processSession(session) {
 
   const content = await readFile(session.path, 'utf8');
   const lines = content.trim().split('\n');
+  // Same key a live session in that working directory gets; 'general' without a cwd.
+  const project = historyProject(lines);
 
   // Parse JSONL — extract user/assistant message pairs
   const turns = [];
@@ -291,12 +294,12 @@ Maximum 3 neurons per chunk. Most chunks should produce 0-1 neurons. Quality ove
               source: 'history', base_score: 40, decay_score: 40,
               times_surfaced: 0, times_pursued: 0, times_dismissed: 0,
               created_at: datetime(), last_surfaced: datetime(),
-              source_session: $sessionId
+              source_session: $sessionId, project: $project
             })
           `, {
             uid: randomUUID(), name: n.name, type,
             tier: n.tier || 'T2_working', flash: n.flash_summary, body,
-            sessionId: session.id
+            sessionId: session.id, project
           });
           // Embed immediately — an unembedded neuron is invisible to vector
           // search, which is most of retrieval.
