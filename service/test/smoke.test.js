@@ -25,7 +25,7 @@ test('mapCwdToProject: null/empty returns null', () => {
 });
 
 test('mapCwdToProject: lowercases and trims', () => {
-  assert.strictEqual(mapCwdToProject('OpenClaw'), 'openclaw');
+  assert.strictEqual(mapCwdToProject('AcmeApi'), 'acmeapi');
   assert.strictEqual(mapCwdToProject('  YourProject  '), 'yourproject');
   assert.strictEqual(mapCwdToProject('UPPER'), 'upper');
 });
@@ -48,8 +48,8 @@ test('mapCwdToProject: same workspace produces same key across calls', () => {
 });
 
 test('mapCwdToProject: bare names from clients pass through', () => {
-  // OpenClaw-style payload: short identifier sent directly.
-  assert.strictEqual(mapCwdToProject('openclaw'), 'openclaw');
+  // A client that builds its own payload may send a short identifier directly.
+  assert.strictEqual(mapCwdToProject('acme-api'), 'acme-api');
   assert.strictEqual(mapCwdToProject('discord-bot'), 'discord-bot');
 });
 

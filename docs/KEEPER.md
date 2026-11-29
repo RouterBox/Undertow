@@ -1,6 +1,6 @@
 # The Keeper — Session Attachment & Memory Formation Gating
 
-**Status:** designed 2026-08-30; core built 2026-08-31 (`service/daemons/keeper.js` + server gating). Live behavior verified: one-shot sessions fast-pathed, `agentbox-worktrees` cwd rule → drone, human-cadence session promoted to conscious on prompt 3. Ledger persists to `service/keeper-ledger.json`; status at `GET /undertow/keeper`, manual override via `POST /undertow/keeper {session_id, tier}`. Observer writes quarantine via `namespace: 'quarantine'` (excluded from all recall paths). Agent sessions (built 2026-11-22, see "Agent sessions: held insights" below): Dreamer writes only durable kinds from them, into the same quarantine namespace, released on use. NOT yet done: retro-attach on promotion (Wonder catches up on the next Stop instead), and the machine-wide hooks remain **disabled** in `~/.claude/settings.json` — re-enabling them (from `settings.backupHooks.json`) is the deliberate final switch now that the Keeper makes it safe.
+**Status:** designed 2026-08-30; core built 2026-08-31 (`service/daemons/keeper.js` + server gating). Live behavior verified: one-shot sessions fast-pathed, a cwd rule (pattern `my-automation-worktrees`) → drone, human-cadence session promoted to conscious on prompt 3. Ledger persists to `service/keeper-ledger.json`; status at `GET /undertow/keeper`, manual override via `POST /undertow/keeper {session_id, tier}`. Observer writes quarantine via `namespace: 'quarantine'` (excluded from all recall paths). Agent sessions (built 2026-11-22, see "Agent sessions: held insights" below): Dreamer writes only durable kinds from them, into the same quarantine namespace, released on use. NOT yet done: retro-attach on promotion (Wonder catches up on the next Stop instead), and the machine-wide hooks remain **disabled** in `~/.claude/settings.json` — re-enabling them (from `settings.backupHooks.json`) is the deliberate final switch now that the Keeper makes it safe.
 
 ## The problem, measured
 
@@ -9,12 +9,12 @@ global in `~/.claude/settings.json`, so every Claude Code session on the machine
 gets the full subconscious: Impulse's vector search + Haiku flash on every prompt,
 Gobble on every tool call, Wonder and Dreamer on every stop.
 
-The 2026-08-30 JSONL corpus audit (`Undertow-Data/ingestion/progress.json`) showed
-what the machine's traffic actually is:
+A JSONL corpus audit, measured on one deployment in August 2026, showed what
+the machine's traffic actually is:
 
 - 3,223 sessions total; **2,836 (88%) have ≤2 prose turns** — headless `claude -p`
-  automation (737 from AgentBox's Producer alone, hundreds more from bolt
-  worktrees and RouterClawLite).
+  automation (737 from one scheduler alone, hundreds more from worker-agent
+  worktrees and a chat-bot gateway).
 - **39 sessions (1.2%) are real human conversations** (≥5 turns).
 
 Globally hooked, the subconscious spends ~9/10 of its energy on robots. The cost
@@ -61,7 +61,7 @@ Every session gets a tier in a lightweight **session ledger** kept by the servic
 |---|---|---|---|---|
 | `conscious` | Human conversation | ✅ full | ✅ full | ✅ |
 | `observer` | Automation whose *outcome* should be remembered (nightly research cron) | ❌ | ✅ quarantined summarize-on-stop only | ✅ |
-| `drone` | Ordinary automation (Producer ticks, bolts, fan-out subagents) | ❌ | ❌ | ✅ read; write → quarantine |
+| `drone` | Ordinary automation (scheduler ticks, worker agents, fan-out subagents) | ❌ | ❌ | ✅ read; write → quarantine |
 | `off` | Explicitly excluded | ❌ | ❌ | ❌ |
 
 **`off` excludes a place entirely, hooks and MCP tools alike.** A cwd rule with
@@ -92,10 +92,10 @@ or to run a separate Undertow instance for them.
 1. **Explicit contract** — `undertow_tier` in the hook payload, declared as
    `UNDERTOW_TIER=conscious|observer|drone|off` in the *client's* environment.
    Env vars inherit to child processes, so one line in each launcher we own
-   (AgentBox producer/bolt spawns, RCL's claude subprocesses, cron definitions)
-   declares its entire process tree. We own ~all of today's 88%, so the explicit
-   contract alone covers nearly everything. This matches the AgentBox
-   machineSafety-contract culture: automation declares itself.
+   (a scheduler's worker spawns, a gateway's `claude` subprocesses, cron
+   definitions) declares its entire process tree. We own ~all of today's 88%,
+   so the explicit contract alone covers nearly everything. The principle:
+   automation declares itself.
 
    **Scope caveat:** the tier travels in the request body, and the service is a
    separate process — a client-side env var only reaches it if the client puts
@@ -116,7 +116,7 @@ Undeclared sessions start as candidates and **earn** `conscious`:
 - Each UserPromptSubmit increments a prose-turn counter — a fast path that
   touches the ledger and returns empty *before* any pipeline work.
 - **Promotion rule:** on the Nth prose prompt (default N=3) with human-plausible
-  cadence (inter-prompt gaps ≥ a few seconds — Producer one-shots never get
+  cadence (inter-prompt gaps ≥ a few seconds — scheduler one-shots never get
   there, paste-storms don't look human), the session is promoted to `conscious`.
 - **Agentic promotion (second path):** deep agentic work is one substantial
   prompt followed by hours of tool use — it never accumulates prose turns, so
@@ -419,7 +419,7 @@ shape:
 - Drones may **read** (`undertow_query` MCP tool) — a fan-out agent that wants
   context asks for it. Pull, not push; zero idle cost.
 - A workflow that produces something worth remembering submits it
-  **deliberately**: the bolt that closes a ticket writes its distilled
+  **deliberately**: the worker that closes a ticket writes its distilled
   "what/why" artifact and calls `undertow_ingest` (→ quarantine → review). The
   memory-worthy output of automation is a *curated artifact*, not a transcript.
 
@@ -434,7 +434,7 @@ Cost per excluded event must round to zero:
   before Neo4j. `drone`/`off`/unpromoted-candidate → immediate empty 200.
   (The 60s query cache already proves this pattern in the codebase.)
 - Optional second stage: hooks short-circuit locally on `UNDERTOW_TIER=off|drone`
-  and never make the HTTP call at all — worth doing for the Producer's tick
+  and never make the HTTP call at all — worth doing for a scheduler's tick
   cadence.
 - `/undertow/stats` grows a tier panel: sessions seen by tier, events
   fast-pathed, estimated Haiku calls avoided. The Keeper should be able to show
@@ -456,7 +456,7 @@ Cost per excluded event must round to zero:
    default tier).
 2. Fast-path tier check at the top of query/ingest/summarize/session-start.
 3. `UNDERTOW_TIER` plumbed through hook scripts; one-line declarations added to
-   AgentBox producer/bolt spawn, RCL spawn, crons.
+   each launcher the deployment owns (scheduler spawns, gateway spawns, crons).
 4. Quarantine namespace + provenance fields on ingest; Janitor learns to sweep
    expired quarantine; promotion path for pursued quarantined neurons.
 5. Retro-attach: promotion event triggers Wonder on transcript-so-far.

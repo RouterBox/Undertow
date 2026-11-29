@@ -4,6 +4,9 @@
       "enabled": true,
       "reflashWindowHours": 6
     },
+    "gobble": {
+      "skipCommandPatterns": []
+    },
     "spider": {
       "enabled": true,
       "schedule": "session-end",

@@ -13,7 +13,7 @@
 // Assignment priority: explicit tier in the hook body (future command-hooks)
 // → cwd rule match → existing ledger entry → candidate.
 // Promotion: Nth prose prompt with at least one human-plausible inter-prompt
-// gap. Producer one-shots never reach N; paste-storms don't look human.
+// gap. Scheduler one-shots never reach N; paste-storms don't look human.
 
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { fileURLToPath } from 'url';
@@ -57,7 +57,7 @@ const defaults = {
   // hours of tool use — it never accumulates proseTurns, so prompt-count alone
   // silently starves real humans (2026-09-08 downstream report: 6 days, 125
   // gated events, zero promotions). Sustained tool volume over a long-lived
-  // session is corroborating evidence of a live human; producer one-shots and
+  // session is corroborating evidence of a live human; scheduler one-shots and
   // heartbeat ticks are short-lived and never reach both thresholds.
   agenticToolEvents: 150,
   agenticMinHours: 1,
