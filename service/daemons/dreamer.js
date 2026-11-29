@@ -28,6 +28,12 @@ TRAIN OF THOUGHT:
 - GOOD: "YourProject auth architecture", "Neo4j scaling strategy", "Daemon plugin design"
 - If the turn was routine (debugging, file edits, small fixes), return an EMPTY train.
 
+ALREADY IN MEMORY:
+- The injected flashes listed with the turn are memories you already hold. The agent read them, so its reply may repeat them or reason from them.
+- Never create an insight that restates, summarizes or lightly extends an injected flash. Saying a known thing again in new words is not new knowledge.
+- If the turn corrects an injected flash or adds a real new fact to it, return that under "updates" for that neuron, not as a new insight.
+- An insight is new only if it would still be worth keeping after you remove everything the flashes already say.
+
 PURSUIT DETECTION:
 - "pursued" = the agent's response clearly referenced, built on, or asked about the flash content
 - "dismissed" = the agent ignored the flash entirely
@@ -82,6 +88,11 @@ QUALITY:
 TRAIN OF THOUGHT:
 - Use CONCEPTUAL topic names, not action labels.
 - If the turn was routine (debugging, file edits, small fixes), return an EMPTY train.
+
+ALREADY IN MEMORY:
+- The injected flashes listed with the turn are memories you already hold. The agent read them, so its reply may repeat them or reason from them.
+- Never create an insight that restates, summarizes or lightly extends an injected flash. Saying a known thing again in new words is not new knowledge.
+- An insight is new only if it would still be worth keeping after you remove everything the flashes already say. A correction to a flash counts: state the corrected knowledge and what was wrong.
 
 PURSUIT DETECTION:
 - "pursued" = the agent's response clearly referenced, built on, or asked about the flash content
