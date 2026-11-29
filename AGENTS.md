@@ -31,11 +31,10 @@ Hooks (settings.json) → Undertow Service (localhost:3030) → Haiku/Sonnet →
 ```
 
 - **Neo4j** runs in Docker with APOC + GDS plugins. Data persists in `neo4j_data` volume.
-- **Undertow service** is a Node.js/Express HTTP server at `C:/github/Undertow/service/`.
+- **Undertow service** is a Node.js/Express HTTP server in `service/` (paths in this file are relative to the repo root).
 - **Hooks** in `~/.Codex/settings.json` — UserPromptSubmit, SessionStart, PostToolUse, Stop, PostCompact.
 - **Daemons** are pluggable modules in `service/daemons/`, configured via `service/daemon-config.json`.
 - **Vector search** via Gemini `gemini-embedding-001` (3072 dims, cosine similarity).
-- **TTS** via Codex-to-Speech (`python C:/github/Codex-to-Speech/scripts/claude_speak.py --voice Daniel`).
 
 ## Flash Modes
 
@@ -82,10 +81,10 @@ New neurons created during a session are auto-tagged with the session's project.
 docker start neo4j
 
 # 3. Start the service
-bash C:/github/Undertow/start.sh
+bash start.sh
 
 # OR
-node C:/github/Undertow/service/server.js
+node service/server.js
 ```
 
 Health check: `curl http://localhost:3030/health`
@@ -109,10 +108,6 @@ Health check: `curl http://localhost:3030/health`
 | `service/ingest-history.js` | Historical JSONL ingestion |
 | `service/flash-monitor.js` | Live terminal monitor |
 | `service/.env` | API keys (not committed) |
-| `context/projectPlan.md` | Full architecture |
-| `context/currentStatus.md` | Operational status |
-| `context/GRAPH_THEORY.md` | Academic research applied |
-| `context/milestones/` | M0-M8 milestone specs |
 | `docs/MEET_THE_DAEMONS.md` | Daemon portraits + lore |
 | `INSTALL.md` | Codex-guided installation |
 | `README.md` | Public-facing docs |
@@ -201,16 +196,6 @@ A neuron is a **knowledge unit with substance**, not a tag.
 - `body` — 2-5 sentences of real content: reasoning, context, details
 
 Ingestion and summarize prompts enforce this. Neurons without substantive bodies are rejected. The Janitor cleans up any that slip through.
-
-## Voice (TTS)
-
-Codex sessions narrate actions through Codex-to-Speech using the Daniel voice:
-
-```bash
-python C:/github/Codex-to-Speech/scripts/claude_speak.py --voice Daniel "message here"
-```
-
-Use mid-response for narration, end-of-response for summary. TTS server runs on localhost:5001.
 
 ## Current Status
 
