@@ -376,6 +376,17 @@ async function restatedNeurons(names, paragraphs, runCypher, ns, log) {
 const SUMMARIZE_MAX_TOKENS = 2000;
 const SUMMARIZE_RETRY_MAX_TOKENS = 4000;
 
+// What may be logged about a failed JSON.parse: the error's name and where it
+// failed. The engine's message can quote the text it was parsing, so nothing
+// else of the message is used. The position is read only from the very end of
+// the message, where the engine writes it, never from inside a quoted excerpt.
+function parseErrorShape(e) {
+  const given = String(e?.name ?? '');
+  const name = /^[A-Za-z]{1,40}$/.test(given) ? given : 'Error';
+  const at = String(e?.message ?? '').match(/ at position (\d+)(?: \(line \d+ column \d+\))?$/);
+  return `${name} at position ${at ? at[1] : 'unknown'}`;
+}
+
 async function handleSummarize({ req_body, session, runCypher, callAnthropic, embedNeuron, randomUUID, isDaemonEnabled, getDaemonConfig, wonder, spider, janitor, prowler, log, skipWonder = false, agentSession = false, holdUnknown = false, summarizeRetry = {} }) {
   const { session_id, transcript_path, cwd } = req_body;
   const stopAt = Date.now();
@@ -492,7 +503,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
       `reply (${turnKind} turn): ${how}, insights ${n(parsed.insights)}, updates ${n(parsed.updates)}, train ${n(parsed.train_of_thought)}, flash_results ${n(parsed.flash_results)}`,
       { detail: replyShape });
   } catch (e) {
-    log('summarize', 'warn', `reply (${turnKind} turn): JSON parse failed`, { detail: `${replyShape}; ${String(e.message).slice(0, 80)}` });
+    log('summarize', 'warn', `reply (${turnKind} turn): JSON parse failed`, { detail: `${replyShape}; ${parseErrorShape(e)}` });
     return;
   }
   } finally {
@@ -1099,5 +1110,5 @@ async function summarizeForTurn(deps, keeper) {
   return { skipped: false };
 }
 
-export { connectionTarget, echoOf, ECHO_THRESHOLD, restatementOf, assistantParagraphs, restatementParagraphs };
+export { connectionTarget, echoOf, ECHO_THRESHOLD, restatementOf, assistantParagraphs, restatementParagraphs, parseErrorShape };
 export { buildTranscriptExcerpt, summarizeForTurn, SUMMARIZE_SYSTEM_PROMPT, AGENT_SUMMARIZE_SYSTEM_PROMPT, SESSION_START_SYSTEM_PROMPT, handleSummarize, handleSessionStart, handleRehydrate };

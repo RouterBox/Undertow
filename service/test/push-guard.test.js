@@ -325,3 +325,75 @@ test('install-hooks.sh installs the guard, keeps a previous hook aside, and git 
   assert.ok(refused.stderr.includes(`${short(r, sha)} notes.md:1: path under a user folder`), refused.stderr);
   assert.equal(git(bare, ['rev-parse', 'refs/heads/work']), git(r.dir, ['rev-parse', 'HEAD~1']), 'the remote did not move');
 });
+
+// A bare remote with master and a feature branch. Upstream then gains a commit
+// that would be refused on its own (its author e-mail), made in another clone
+// and fetched here, and the feature branch is rebased onto it. `oldTip` is
+// where the remote's feature branch still is: the push is a forced update.
+function rebasedFeature() {
+  const r = repo();
+  const bare = tempDir('remote');
+  git(bare, ['init', '-q', '--bare']);
+  git(r.dir, ['remote', 'add', 'origin', bare]);
+  git(r.dir, ['push', '-q', 'origin', 'HEAD:refs/heads/master']);
+  git(r.dir, ['checkout', '-q', '-b', 'feature']);
+  const oldTip = commit(r, { 'feature.md': 'the feature\n' }, { message: 'add the feature' });
+  git(r.dir, ['push', '-q', 'origin', 'feature']);
+
+  const other = { dir: tempDir('other') };
+  git(other.dir, ['clone', '-q', bare, '.']);
+  git(other.dir, ['config', 'core.autocrlf', 'false']);
+  const upstream = commit(other, { 'upstream.md': 'upstream work\n' }, {
+    message: 'upstream work', extraEnv: { GIT_AUTHOR_EMAIL: ['someone', 'example.com'].join('@') }
+  });
+  git(other.dir, ['push', '-q', 'origin', 'HEAD:refs/heads/master']);
+
+  git(r.dir, ['fetch', '-q', 'origin']);
+  git(r.dir, ['rebase', '-q', 'origin/master']);
+  assert.equal(git(r.dir, ['rev-parse', 'HEAD~1']), upstream, 'the feature commit now sits on the upstream commit');
+  assert.equal(git(r.dir, ['rev-parse', 'refs/remotes/origin/feature']), oldTip);
+  return { r, oldTip, upstream };
+}
+
+test('a rebased branch pushed again is judged on its own commits, not on the upstream ones it now sits on', { skip }, () => {
+  const { r, oldTip } = rebasedFeature();
+  const out = guard(r, { from: oldTip });
+  assert.equal(out.status, 0, `the upstream commit is already on the remote and is not checked again: ${out.err}`);
+  assert.equal(out.err, '');
+});
+
+test('a rebased branch with a problem in its own commit is refused, naming only that commit', { skip }, () => {
+  const { r, oldTip, upstream } = rebasedFeature();
+  const own = commit(r, { 'notes.md': `see ${winPath('/')}\n` });
+  const out = guard(r, { from: oldTip });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, own)} notes.md:1: path under a user folder`), out.err);
+  assert.ok(!out.err.includes(short(r, upstream)), `the upstream commit is not named: ${out.err}`);
+  assert.ok(!out.err.includes('e-mail is not'), out.err);
+});
+
+test('on an existing ref, a commit that only a private remote has is still checked', { skip }, () => {
+  const r = repo();
+  git(r.dir, ['remote', 'add', 'origin', PUBLIC_URL]);
+  git(r.dir, ['remote', 'add', 'vault', PRIVATE_URL]);
+  writeFileSync(join(r.hooks, 'private-remotes'), `${PRIVATE_URL}\n`);
+  const priv = commit(r, { 'p.md': `private: ${winPath('/')}\n` });
+  git(r.dir, ['update-ref', 'refs/remotes/vault/main', priv]);
+  commit(r, { 'new.md': 'clean\n' });
+  const out = guard(r);                       // the remote ref is at `base`
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, priv)} p.md:1:`), out.err);
+
+  // The same commit on a tracking ref of the checked remote is already public there.
+  git(r.dir, ['update-ref', 'refs/remotes/origin/main', priv]);
+  assert.equal(guard(r).status, 0);
+});
+
+test('an existing ref whose remote commit is not in the local repository is refused', { skip }, () => {
+  const { r } = rebasedFeature();
+  const out = guard(r, { from: 'deadbeef'.repeat(5) });
+  assert.equal(out.status, 1);
+  assert.match(out.err, /cannot list the commits of refs\/heads\/work since the remote's deadbeef.* \(fetch first\?\)/);
+  assert.match(out.err, /push refused/);
+  assert.deepEqual(readdirSync(SCRATCH), []);
+});
