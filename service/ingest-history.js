@@ -84,11 +84,14 @@ async function saveState(state) {
 
 // --- Find session files ---
 
-// Project directory names to exclude (case-insensitive substring match).
-// These are work repos that should never be ingested into the personal memory graph.
-// Claude Code rewrites '.' to '-' in project directory names, so 'cls-' is the
-// form that actually matches on disk; 'cls.' is kept for raw-path callers.
-const EXCLUDED_PROJECT_PATTERNS = ['united', 'cls.', 'cls-', 'gershwin'];
+// Project directory names to exclude (case-insensitive substring match), for
+// projects whose sessions should never be ingested into the memory graph.
+// Empty by default; set UNDERTOW_INGEST_EXCLUDE to a comma-separated list.
+// Claude Code rewrites '.' (and path separators) to '-' in project directory
+// names, so write a pattern the way the name appears on disk: 'acme-' matches
+// a project called 'acme.api', 'acme.' does not.
+const EXCLUDED_PROJECT_PATTERNS = (process.env.UNDERTOW_INGEST_EXCLUDE || '')
+  .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
 function isExcludedProject(projectName) {
   const lower = projectName.toLowerCase();

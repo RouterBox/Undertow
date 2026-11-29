@@ -17,7 +17,7 @@ import { HELD_NAMESPACE, DURABLE_KINDS, durableKind, nodeTypeForKind, isHeld, re
 // Small thresholds so a test can reach both promotion paths. Session ids are
 // unique per run: setKind persists the ledger file.
 const keeperLogs = [];
-keeper.init({ log: (...a) => keeperLogs.push(a), daemonConfig: { agenticToolEvents: 2, agenticMinHours: 1e-9, minCadenceSeconds: 0.001, agentCwdPatterns: ['AgentPlace'] } });
+keeper.init({ log: (...a) => keeperLogs.push(a), daemonConfig: { agenticToolEvents: 2, agenticMinHours: 1e-9, minCadenceSeconds: 0.001, agentCwdPatterns: ['RobotYard'] } });
 const run = Date.now().toString(36);
 const id = (s) => `held-${s}-${run}`;
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -55,9 +55,9 @@ test('a flagged session is an agent whatever its turn-taking looks like', async 
 
 test('a cwd on the agent list marks the session as agent, case-insensitively', () => {
   const sid = id('cwd');
-  keeper.recordPrompt(sid, 'c:/github/agentplace/worker', 'conscious', 'an order that arrives as a prompt');
-  assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'cwd matches "AgentPlace"' });
-  assert.equal(keeper.sessionKind(sid, 'C:/github/AGENTPLACE').kind, 'agent', 'cwd from the hook body works too');
+  keeper.recordPrompt(sid, 'c:/github/robotyard/worker', 'conscious', 'an order that arrives as a prompt');
+  assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'cwd matches "RobotYard"' });
+  assert.equal(keeper.sessionKind(sid, 'C:/github/ROBOTYARD').kind, 'agent', 'cwd from the hook body works too');
   const other = id('cwd-other');
   keeper.recordPrompt(other, 'C:/github/elsewhere', 'conscious', 'a person asking something');
   assert.equal(keeper.sessionKind(other).kind, 'human');
@@ -65,17 +65,17 @@ test('a cwd on the agent list marks the session as agent, case-insensitively', (
 
 test('a declared human does not beat the cwd list or a roster flag; a declaration can be cleared, and anything else is rejected', async () => {
   const sid = id('declared');
-  keeper.recordPrompt(sid, 'C:/github/AgentPlace', 'conscious', 'hello there');
+  keeper.recordPrompt(sid, 'C:/github/RobotYard', 'conscious', 'hello there');
   // An old declaration of human on a session in a listed directory: still an agent.
   assert.equal(keeper.setKind(sid, 'human'), true);
-  assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'cwd matches "AgentPlace"' }, 'the cwd list beats a declared human');
+  assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'cwd matches "RobotYard"' }, 'the cwd list beats a declared human');
   // And it cannot declare itself human: refused before any roster is asked.
   const refused = await keeper.declareHuman(sid);
   assert.equal(refused.ok, false);
-  assert.match(refused.reason, /agent session \(cwd matches "AgentPlace"\).*cannot be declared human/);
+  assert.match(refused.reason, /agent session \(cwd matches "RobotYard"\).*cannot be declared human/);
   const byRequestCwd = id('declared-req-cwd');
   keeper.recordPrompt(byRequestCwd, 'C:/github/elsewhere', 'conscious', 'hello from elsewhere');
-  assert.equal((await keeper.declareHuman(byRequestCwd, undefined, 'C:/github/AgentPlace/sub')).ok, false, 'the request cwd counts too');
+  assert.equal((await keeper.declareHuman(byRequestCwd, undefined, 'C:/github/RobotYard/sub')).ok, false, 'the request cwd counts too');
   keeper.markAgent(sid, 'worker');
   assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'flagged (worker)' }, 'a roster fact beats a declared human');
   assert.equal(keeper.setKind(sid, null), true);
@@ -90,16 +90,16 @@ test('a declared human does not beat the cwd list or a roster flag; a declaratio
 
 test('the operator can see who a session is: one log line per rule, and the snapshot lists kind and why', () => {
   const sid = id('visible');
-  keeper.recordPrompt(sid, 'C:/github/AgentPlace/x', 'conscious', 'working in a listed directory');
+  keeper.recordPrompt(sid, 'C:/github/RobotYard/x', 'conscious', 'working in a listed directory');
   const before = keeperLogs.length;
   keeper.sessionKind(sid);
   keeper.sessionKind(sid);
   keeper.sessionKind(sid);
   const lines = keeperLogs.slice(before).filter(l => /is an agent session/.test(l[2]));
   assert.equal(lines.length, 1, 'logged once, not every turn');
-  assert.match(lines[0][2], /cwd matches "AgentPlace".*its insights are held/);
+  assert.match(lines[0][2], /cwd matches "RobotYard".*its insights are held/);
   const snap = keeper.snapshot();
-  const row = snap.sessions.find(r => r.session === sid.slice(0, 8) && r.why === 'cwd matches "AgentPlace"');
+  const row = snap.sessions.find(r => r.session === sid.slice(0, 8) && r.why === 'cwd matches "RobotYard"');
   assert.ok(row, 'the snapshot has the session with its kind and why');
   assert.equal(row.kind, 'agent');
   assert.ok(snap.byKind.agent >= 1 && snap.byKind.human >= 1);
@@ -352,7 +352,7 @@ test('releaseHeld reports released:false and logs nothing when no held neuron ma
 });
 
 // The release tests run with a roster configured and restore the file's Keeper config afterwards.
-const BASE_CFG = { agenticToolEvents: 2, agenticMinHours: 1e-9, minCadenceSeconds: 0.001, agentCwdPatterns: ['AgentPlace'] };
+const BASE_CFG = { agenticToolEvents: 2, agenticMinHours: 1e-9, minCadenceSeconds: 0.001, agentCwdPatterns: ['RobotYard'] };
 const rosterUp = (listed) => async () => ({ ok: true, json: async () => ({ contexts: listed.map((sessionId, i) => ({ name: `worker-${i}`, sessionId, kind: 'spawned' })) }) });
 const rosterDown = async () => { throw new Error('connection refused'); };
 // A session as real hooks make it: a prompt, then the hook event noted.
@@ -444,9 +444,9 @@ test('release classifies by the request cwd when one is given', async () => {
     hookSession(sid, 'C:/work/app');
     const fetchImpl = rosterUp([]);
     assert.equal((await canRelease(keeper, sid, { fetchImpl })).ok, true);
-    const r = await canRelease(keeper, sid, { cwd: 'C:/github/AgentPlace/worker', fetchImpl });
+    const r = await canRelease(keeper, sid, { cwd: 'C:/github/RobotYard/worker', fetchImpl });
     assert.equal(r.ok, false);
-    assert.match(r.reason, /agent session \(cwd matches "AgentPlace"\)/);
+    assert.match(r.reason, /agent session \(cwd matches "RobotYard"\)/);
   } finally {
     resetRosterCache();
     keeper.init({ daemonConfig: BASE_CFG });

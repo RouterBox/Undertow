@@ -56,25 +56,25 @@ test('mapCwdToProject: bare names from clients pass through', () => {
 // --- isNeuronInProject ---
 
 test('isNeuronInProject: null projectTag returns true (no filter)', () => {
-  assert.strictEqual(isNeuronInProject({ project: 'jaina' }, null), true);
-  assert.strictEqual(isNeuronInProject({ project: 'jaina' }, undefined), true);
+  assert.strictEqual(isNeuronInProject({ project: 'webshop' }, null), true);
+  assert.strictEqual(isNeuronInProject({ project: 'webshop' }, undefined), true);
 });
 
 test('isNeuronInProject: same project returns true', () => {
-  assert.strictEqual(isNeuronInProject({ project: 'mtg' }, 'mtg'), true);
+  assert.strictEqual(isNeuronInProject({ project: 'cardgame' }, 'cardgame'), true);
 });
 
 test('isNeuronInProject: different project returns false (cross-domain)', () => {
-  assert.strictEqual(isNeuronInProject({ project: 'jaina' }, 'mtg'), false);
+  assert.strictEqual(isNeuronInProject({ project: 'webshop' }, 'cardgame'), false);
 });
 
 test('isNeuronInProject: general-tagged neurons always pass', () => {
   // "general" is the catch-all bucket — always relevant.
-  assert.strictEqual(isNeuronInProject({ project: 'general' }, 'mtg'), true);
-  assert.strictEqual(isNeuronInProject({ project: 'general' }, 'jaina'), true);
+  assert.strictEqual(isNeuronInProject({ project: 'general' }, 'cardgame'), true);
+  assert.strictEqual(isNeuronInProject({ project: 'general' }, 'webshop'), true);
 });
 
 test('isNeuronInProject: untagged neurons default to general (always pass)', () => {
-  assert.strictEqual(isNeuronInProject({}, 'mtg'), true);
-  assert.strictEqual(isNeuronInProject({ project: undefined }, 'mtg'), true);
+  assert.strictEqual(isNeuronInProject({}, 'cardgame'), true);
+  assert.strictEqual(isNeuronInProject({ project: undefined }, 'cardgame'), true);
 });

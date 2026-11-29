@@ -28,7 +28,8 @@
       "maxSearchesPerSession": 10,
       "onlyDuringExploration": true,
       "adjacentTopicsOnly": true,
-      "perplexityModel": "sonar"
+      "perplexityModel": "sonar",
+      "swarmLexicon": []
     },
     "janitor": {
       "enabled": true,
@@ -42,9 +43,7 @@
       "ledgerTTLHours": 48,
       "habituationHours": 6,
       "habituationMaxPrompts": 30,
-      "cwdRules": [
-        { "pattern": "agentbox-worktrees", "tier": "drone" }
-      ],
+      "cwdRules": [],
       "agentRosters": [],
       "agentRosterKinds": ["spawned"],
       "agentCwdPatterns": [],
