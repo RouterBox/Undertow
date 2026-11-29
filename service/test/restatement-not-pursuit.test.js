@@ -4,7 +4,9 @@
 // a paragraph of the assistant's own text echoes the neuron (echoOf), and logs it.
 // Only on a turn no person started (turnOrigin 'scheduled', 'task_notification'):
 // a person's turn that answers by quoting a flashed memory is real use (PR 49
-// review). Fixtures are synthetic paraphrases of the reviewed cases.
+// review). Fixtures are invented (a bread oven); they exercise the same sides
+// of the echo thresholds: RESTATED and QUOTED share most of their words with the
+// neuron, BUILT_ON shares fewer than ECHO_MIN_SHARED.
 // Uses stubbed runCypher / callAnthropic and a temp transcript; no Neo4j or network.
 
 import { test } from 'node:test';
@@ -16,25 +18,25 @@ import { join } from 'node:path';
 import { handleSummarize, restatementOf, assistantParagraphs, restatementParagraphs } from '../daemons/dreamer.js';
 
 const NEURON = {
-  name: 'Tower curl exit code diagnosis',
-  uid: '050999e7-0000-0000-0000-000000000000',
-  flash_summary: 'Curl exit 28 on tower long-polls means the 300s server timeout, not a network fault',
-  body: "When a curl against the tower exits with code 28, the long-poll hit the server's 300s cap. "
-    + 'It is a timeout by design, not a network failure. Re-arm the poll instead of alerting.'
+  name: 'Bread oven thermostat overshoot',
+  uid: '00000000-0000-4000-8000-000000000001',
+  flash_summary: 'The bread oven thermostat overshoots by 15 degrees on preheat, so wait for the second click',
+  body: 'When the bread oven first reaches its set temperature, the thermostat lets the element run on and the chamber overshoots by about 15 degrees. '
+    + 'It settles at the second click of the relay. Load the loaves then, not at the first click.'
 };
 
-const RESTATED = 'Undertow reminds me: Tower curl exit code diagnosis. Curl exit 28 on tower long-polls '
-  + "means the 300s server timeout, not a network fault, so it is the server's cap by design.";
-const BUILT_ON = 'Exit 28 again at 300s, so I re-armed the tower poll with the same max-time and went back to the inbox review.';
+const RESTATED = 'Undertow reminds me: Bread oven thermostat overshoot. The bread oven thermostat overshoots by 15 degrees '
+  + 'on preheat, so wait for the second click, which is when the chamber settles.';
+const BUILT_ON = 'Second click came at 230 degrees again, so I loaded the loaves on the same shelf and went back to shaping the next batch.';
 
 const PURSUE_RE = /times_pursued = n\.times_pursued \+ 1/;
 const DISMISS_RE = /times_dismissed = n\.times_dismissed \+ 1/;
 
 // The prompt lines Claude Code writes: a scheduled wakeup is isMeta with
 // turnOrigin 'scheduled'; a typed prompt has turnOrigin 'human'.
-const SCHEDULED = { isMeta: true, promptSource: 'system', turnOrigin: 'scheduled', content: 'Heartbeat tick: check the tower long-poll.' };
-const HUMAN = { promptSource: 'typed', turnOrigin: 'human', content: 'What do you remember about the tower long-poll?' };
-const NO_ORIGIN = { content: 'Heartbeat tick: check the tower long-poll.' };
+const SCHEDULED = { isMeta: true, promptSource: 'system', turnOrigin: 'scheduled', content: 'Scheduled check: look at the bread oven preheat.' };
+const HUMAN = { promptSource: 'typed', turnOrigin: 'human', content: 'What do you remember about the bread oven preheat?' };
+const NO_ORIGIN = { content: 'Scheduled check: look at the bread oven preheat.' };
 
 function transcriptFile(...assistantTexts) {
   return transcriptFileFrom(SCHEDULED, ...assistantTexts);
@@ -46,7 +48,7 @@ function transcriptFileFrom(promptLine, ...assistantTexts) {
   const { content, ...fields } = promptLine;
   const lines = [
     { type: 'user', ...fields, message: { role: 'user', content } },
-    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'curl -m 300 http://127.0.0.1:3050/poll' } }] } },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'cat oven-log.txt' } }] } },
     ...assistantTexts.map(text => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } }))
   ];
   writeFileSync(path, lines.map(l => JSON.stringify(l)).join('\n'));
@@ -142,8 +144,8 @@ test('a judged dismissal is unaffected by the check', async () => {
 
 // Synthetic version of the reviewed real use: a person asks about a project and
 // the reply answers by quoting the flashed memory almost word for word.
-const QUOTED = 'From Undertow: Tower curl exit code diagnosis. Curl exit 28 on tower long-polls '
-  + "means the 300s server timeout, not a network fault: the long-poll hit the server's cap by design, so re-arm the poll instead of alerting.";
+const QUOTED = 'From Undertow: Bread oven thermostat overshoot. The bread oven thermostat overshoots by 15 degrees '
+  + 'on preheat, so wait for the second click: the chamber overshoots when the oven first reaches its set temperature and settles at the second click of the relay, so load the loaves then.';
 
 test('restatementParagraphs: paragraphs only on a turn no person started', () => {
   const lines = (prompt) => {

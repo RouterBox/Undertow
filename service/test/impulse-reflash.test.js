@@ -26,7 +26,7 @@ async function query(session, candidates, { sessionId = 's1', via, config = {} }
   const out = await handleQuery({
     // A distinct prompt per run keeps the module-level query cache out of the way;
     // over 100 chars so flow-state detection (3 prompts in 30s) does not fire.
-    req_body: { prompt: `heartbeat tick number ${++promptSeq}: tower curl status, long-poll backstop check, inbox poll still running, nothing else to report`, session_id: sessionId, ...(via ? { via } : {}) },
+    req_body: { prompt: `status check number ${++promptSeq}: oven at temperature, proofing timer still running, flour stock unchanged, nothing else to report`, session_id: sessionId, ...(via ? { via } : {}) },
     session,
     runCypher: async (q) => (/'keyword' AS daemon/.test(q) ? rows : []),
     callAnthropic: async () => null,
