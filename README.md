@@ -189,6 +189,8 @@ Your data lives in a Docker volume on your machine. Nothing is sent anywhere exc
 - Node.js 18+
 - Anthropic API key (Haiku + Sonnet access)
 
+**Contributing:** before you push, install the push guard with `sh scripts/install-hooks.sh`. It refuses a push that would publish machine paths, ids, secrets, a personal commit e-mail, or anything on your own private lists. See [docs/PUSH_GUARD.md](docs/PUSH_GUARD.md).
+
 ---
 
 ## Configuration
