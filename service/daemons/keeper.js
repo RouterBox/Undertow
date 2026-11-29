@@ -61,10 +61,9 @@ const defaults = {
   // heartbeat ticks are short-lived and never reach both thresholds.
   agenticToolEvents: 150,
   agenticMinHours: 1,
-  // cwd substring rules for owned automation (checked case-insensitively).
-  cwdRules: [
-    { pattern: 'agentbox-worktrees', tier: 'drone' },
-  ],
+  // cwd substring rules for owned automation (checked case-insensitively),
+  // e.g. { pattern: 'my-automation-worktrees', tier: 'drone' }. Empty by default.
+  cwdRules: [],
   // Agent sessions (see docs/KEEPER.md). A session is an agent session when a
   // launcher's roster lists its id, or its cwd contains one of the patterns
   // below (case-insensitive; for an agent that is on no roster). Never

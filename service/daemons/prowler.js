@@ -46,26 +46,18 @@ function isResearchWorthy(prompt) {
   return true;
 }
 
-// Swarm-internal lexicon: agent nicknames, rooms, and machinery of the local
-// agent swarm. A topic mentioning these is conversation about the swarm
-// itself — the open web has no context for it and can only hallucinate
-// (2026-09-03 audit: lobby chatter yielded 9 wrong-domain research neurons,
-// e.g. "Watchtower chat room etiquette" answered with Jehovah's Witness
-// guidance). Extend via daemon-config.json → prowler.swarmLexicon.
-const SWARM_LEXICON = [
-  'lobby', 'watchtower', 'mayor', 'keeper', 'routerbox', 'jaina',
-  'bot crossing', 'botcrossing', 'bot-crossing', 'undertow', 'swarm',
-  'roster', 'voice registry', 'voice pool', 'nickname', 'tower',
-  'routerdroid', 'routerclaw', 'openclaw', 'agentbox', 'pixel 9',
-  'elevenlabs', 'george voice', 'daniel voice'
-];
-
-function isSwarmInternal(text, extra) {
+// Swarm-internal lexicon: names that only mean something inside one
+// deployment (agent nicknames, chat rooms, private project names). A topic
+// mentioning one is conversation about the local setup itself — the open web
+// has no context for it, and research on it comes back about an unrelated
+// subject that shares the name. Empty by default; list your own terms in
+// daemon-config.json → prowler.swarmLexicon (case-insensitive substrings).
+function isSwarmInternal(text, lexicon) {
   const t = String(text || '').toLowerCase();
   // A bare PR/issue number is always about one of our own repos
   if (/\b(pr|pull request|issue)\s*#?\d+\b/i.test(t)) return true;
-  const lexicon = Array.isArray(extra) ? [...SWARM_LEXICON, ...extra.map(s => String(s).toLowerCase())] : SWARM_LEXICON;
-  return lexicon.some(term => t.includes(term));
+  if (!Array.isArray(lexicon)) return false;
+  return lexicon.some(term => t.includes(String(term).toLowerCase()));
 }
 
 // Detect if a topic string is a genuine researchable concept vs conversation metadata

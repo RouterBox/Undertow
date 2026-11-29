@@ -260,6 +260,16 @@ Hooks and tools on the same machine work unchanged with the loopback default. **
 claude mcp add --transport http undertow http://127.0.0.1:3030/mcp --header "Authorization: Bearer $UNDERTOW_API_TOKEN"
 ```
 
+### Deployment-specific lists
+
+These lists ship empty; fill them in for your own setup.
+
+| Setting | Where | Effect |
+|---|---|---|
+| `UNDERTOW_INGEST_EXCLUDE` | `service/.env` | Comma-separated, case-insensitive substrings. `node ingest-history.js` skips every project whose directory name under `~/.claude/projects` contains one. Claude Code writes `.` and path separators as `-` in those names, so use `acme-` to match a project called `acme.api`. |
+| `prowler.swarmLexicon` | `service/daemon-config.json` | Array of case-insensitive substrings. Prowler does no web research on a prompt or topic that contains one. Use it for names that only mean something inside your setup (agent nicknames, private project names), which the open web would answer about an unrelated subject. |
+| `keeper.cwdRules` | `service/daemon-config.json` | Array of `{ "pattern", "tier" }`. A session whose working directory contains `pattern` (case-insensitive) starts at that tier, e.g. `drone` for a folder where only automation runs. See `docs/KEEPER.md`. |
+
 ---
 
 ## Roadmap
