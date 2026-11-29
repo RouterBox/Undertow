@@ -3,6 +3,8 @@
 
 import { resolveModel } from '../llm.js';
 import { readFile } from 'fs/promises';
+import { createHash } from 'crypto';
+import { callWithConnectionRetry, summarizeRetryPending } from '../summarize-retry.js';
 import { nsPredicate, livePredicate } from '../namespaces.js';
 import { supersedeNeuron } from '../supersede.js';
 import { stripUndertowInjections } from '../strip-injections.js';
@@ -306,8 +308,10 @@ function echoOf(insight, neurons) {
 // Neurons injected into this session in the last ECHO_WINDOW_MS, read with their
 // content. session.pendingFlashes is Impulse's record of each injection (judged
 // or not). On a failed read the check is skipped: an insight is never lost to it.
-async function recentlyInjected(session, runCypher, ns, log) {
-  const since = Date.now() - ECHO_WINDOW_MS;
+// `at` is the time of the turn's Stop: a summary that arrives late (a retried
+// model call) is still checked against what was injected around its own turn.
+async function recentlyInjected(session, runCypher, ns, log, at) {
+  const since = at - ECHO_WINDOW_MS;
   const names = [...new Set((session.pendingFlashes || [])
     .filter(f => f.turn >= since)
     .flatMap(f => f.flashNeurons || f.sourceNeurons || []))];
@@ -371,8 +375,9 @@ async function restatedNeurons(names, paragraphs, runCypher, ns, log) {
 const SUMMARIZE_MAX_TOKENS = 2000;
 const SUMMARIZE_RETRY_MAX_TOKENS = 4000;
 
-async function handleSummarize({ req_body, session, runCypher, callAnthropic, embedNeuron, randomUUID, isDaemonEnabled, getDaemonConfig, wonder, spider, janitor, prowler, log, skipWonder = false, agentSession = false, holdUnknown = false }) {
+async function handleSummarize({ req_body, session, runCypher, callAnthropic, embedNeuron, randomUUID, isDaemonEnabled, getDaemonConfig, wonder, spider, janitor, prowler, log, skipWonder = false, agentSession = false, holdUnknown = false, summarizeRetry = {} }) {
   const { session_id, transcript_path, cwd } = req_body;
+  const stopAt = Date.now();
 
   // Namespace isolation: writes and reinforcement stay inside the session's
   // declared namespace (null = live graph).
@@ -382,14 +387,27 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   // Read transcript if available
   let transcript = '';
   let paragraphs = [];
+  // Identity of this turn for the connection-failure retry (summarize-retry.js):
+  // the session and the excerpt. Null when no transcript was read, since two
+  // such turns cannot be told apart.
+  let turnKey = null;
   if (transcript_path) {
     try {
       const raw = await readFile(transcript_path, 'utf8');
       transcript = buildTranscriptExcerpt(raw) ?? stripUndertowInjections(raw).slice(-2000);
       paragraphs = restatementParagraphs(raw);
+      turnKey = createHash('sha1').update(`${session_id}\n${transcript}`).digest('hex');
     } catch {
       transcript = '[transcript unavailable]';
     }
+  }
+  const who = String(session_id || 'default').slice(0, 8);
+
+  // The same turn is already waiting for a retry of its model call: that one
+  // will summarize it. A second summary of it here would be the turn done twice.
+  if (summarizeRetryPending(turnKey)) {
+    log('summarize', 'info', `summarize retry already queued: session ${who}, this Stop is the same turn, skipped`);
+    return;
   }
 
   // Get recent pending flashes for pursuit detection. An entry is judged at one
@@ -406,6 +424,11 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
 
   const SUMMARIZE_MODEL = resolveModel('summarize');
   let parsed;
+  // Set when the model call failed on the connection and was made again later
+  // (issue 36). The prompt below is built once and held, so a retry sends this
+  // turn's excerpt and this turn's flashes however late it runs; the claim on
+  // the flash entries is held for the whole wait, so no later Stop judges them.
+  let retried = false;
   try {
   const summarizeSystem = agentSession ? AGENT_SUMMARIZE_SYSTEM_PROMPT : SUMMARIZE_SYSTEM_PROMPT;
   const summarizePrompt = `Transcript excerpt (end of turn):
@@ -415,14 +438,22 @@ Flashes that were injected this turn:
 ${recentFlashes.length > 0 ? recentFlashes.join('\n') : '[none]'}
 
 Analyze this turn. Return JSON with insights, train_of_thought, and flash_results.`;
-  let result = await callAnthropic(SUMMARIZE_MODEL, summarizeSystem, summarizePrompt, SUMMARIZE_MAX_TOKENS);
+  const ask = async (maxTokens) => {
+    const { result, attempts } = await callWithConnectionRetry(
+      () => callAnthropic(SUMMARIZE_MODEL, summarizeSystem, summarizePrompt, maxTokens, { throwOnConnectionError: true }),
+      { key: turnKey, who, log, ...summarizeRetry }
+    );
+    if (attempts > 1) retried = true;
+    return result;
+  };
+  let result = await ask(SUMMARIZE_MAX_TOKENS);
 
   // A reply cut off at the output limit is not bad JSON, it is half a reply. Say
   // so and ask once more with room to finish, rather than drop the turn at the
   // parse below. The turns that hit the limit are the ones with the most in them.
   if (result?.response?.stop_reason === 'max_tokens') {
     log('summarize', 'warn', `reply truncated at the ${SUMMARIZE_MAX_TOKENS}-token limit; retrying once with ${SUMMARIZE_RETRY_MAX_TOKENS}`);
-    result = await callAnthropic(SUMMARIZE_MODEL, summarizeSystem, summarizePrompt, SUMMARIZE_RETRY_MAX_TOKENS);
+    result = await ask(SUMMARIZE_RETRY_MAX_TOKENS);
     if (!result || result.response?.stop_reason === 'max_tokens') {
       log('summarize', 'error', result ? `reply truncated again at the ${SUMMARIZE_RETRY_MAX_TOKENS}-token limit: turn not summarized` : 'retry after a truncated reply failed: turn not summarized');
       return;
@@ -525,7 +556,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
     if (!parsed.insights?.length) countHeld('zeroInsightTurns');
   }
   if (parsed.insights?.length) {
-    const injected = held ? await recentlyInjected(session, runCypher, ns, log) : [];
+    const injected = held ? await recentlyInjected(session, runCypher, ns, log, stopAt) : [];
     for (const offered of parsed.insights) {
       // One unusable insight, or one failed write, must not cost the turn its
       // other insights: each is handled on its own.
@@ -882,14 +913,18 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   for (const name of feedbackDone) delete session.explicitFeedback[name];
   if (feedbackDone.size) log('summarize', 'info', `explicit feedback applied: ${[...feedbackDone].join(', ').substring(0, 200)}`);
 
-  // Update active topics
+  // Update active topics. A retried turn is an older one: its topics go behind
+  // the ones newer turns have put there since.
   if (parsed.train_of_thought?.length) {
-    session.activeTopics = [...new Set([...parsed.train_of_thought, ...session.activeTopics])].slice(0, 10);
+    session.activeTopics = [...new Set(retried
+      ? [...session.activeTopics, ...parsed.train_of_thought]
+      : [...parsed.train_of_thought, ...session.activeTopics])].slice(0, 10);
   }
 
   // Opus daemon: prepare flashes for next turn using full transcript context
-  // (live graph only — skip for namespaced sessions)
-  if (!ns && !skipWonder && isDaemonEnabled('wonder')) {
+  // (live graph only — skip for namespaced sessions). Not after a retried turn:
+  // the pre-warm is for the prompt that follows this Stop, and that moment has passed.
+  if (!ns && !skipWonder && !retried && isDaemonEnabled('wonder')) {
     log('summarize', 'info', 'triggering wonder daemon');
     wonder.prepare({
       session, transcriptPath: transcript_path, cwd, sessionId: session_id,

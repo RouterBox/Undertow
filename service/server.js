@@ -103,8 +103,8 @@ const INGEST_MODEL = resolveModel('ingest');
 
 // Resilient API call with retry + model fallback — delegates to the provider seam.
 // Kept under this name because daemons receive it as `callAnthropic`.
-function callAnthropic(model, system, userContent, maxTokens = 500) {
-  return callLLM(model, system, userContent, maxTokens, { log });
+function callAnthropic(model, system, userContent, maxTokens = 500, opts = {}) {
+  return callLLM(model, system, userContent, maxTokens, { ...opts, log });
 }
 
 // --- Logging ---
