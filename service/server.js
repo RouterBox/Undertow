@@ -1428,10 +1428,10 @@ app.get('/undertow/health', async (req, res) => {
         END AS age_bucket, count(n) AS count
         RETURN age_bucket, count ORDER BY count DESC
       `).catch(() => []),
-      // Growth ratio, ALL TIME: pursuits vs dismissals summed over every surfaced neuron.
+      // Growth ratio, ALL TIME: pursuits vs dismissals summed over every judged neuron.
       // Reported only; GRAPH_DYING is raised from the PursuitDay window below.
       runCypher(`
-        MATCH (n:Neuron) WHERE n.times_surfaced > 0
+        MATCH (n:Neuron) WHERE n.times_pursued > 0 OR n.times_dismissed > 0
         RETURN sum(n.times_pursued) AS totalPursued,
                sum(n.times_dismissed) AS totalDismissed,
                CASE WHEN sum(n.times_dismissed) > 0
