@@ -463,9 +463,9 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // One line per summarized turn says what came back: counts and shape only,
   // never reply text. Without it a reply that fails to parse, or carries no
   // text at all, looks exactly like a turn with nothing worth keeping.
-  const who = agentSession ? 'agent' : (holdUnknown ? 'unknown' : 'human');
+  const turnKind = agentSession ? 'agent' : (holdUnknown ? 'unknown' : 'human');
   if (!result) {
-    log('summarize', 'warn', `reply (${who} turn): none, the model call failed`);
+    log('summarize', 'warn', `reply (${turnKind} turn): none, the model call failed`);
     return;
   }
   const message = result.response;
@@ -483,10 +483,10 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
     const n = (v) => (Array.isArray(v) ? v.length : 0);
     const how = !firstText ? 'no text in the first block' : (jsonMatch ? 'parsed' : 'no JSON object');
     log('summarize', firstText && jsonMatch ? 'info' : 'warn',
-      `reply (${who} turn): ${how}, insights ${n(parsed.insights)}, updates ${n(parsed.updates)}, train ${n(parsed.train_of_thought)}, flash_results ${n(parsed.flash_results)}`,
+      `reply (${turnKind} turn): ${how}, insights ${n(parsed.insights)}, updates ${n(parsed.updates)}, train ${n(parsed.train_of_thought)}, flash_results ${n(parsed.flash_results)}`,
       { detail: replyShape });
   } catch (e) {
-    log('summarize', 'warn', `reply (${who} turn): JSON parse failed`, { detail: `${replyShape}; ${String(e.message).slice(0, 80)}` });
+    log('summarize', 'warn', `reply (${turnKind} turn): JSON parse failed`, { detail: `${replyShape}; ${String(e.message).slice(0, 80)}` });
     return;
   }
   } finally {
