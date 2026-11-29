@@ -77,7 +77,7 @@ function harness({ transcript, status = 'pursued', feedback }) {
       return [];
     },
     callAnthropic: async () => ({
-      model: 'claude-sonnet-5',
+      model: 'claude-sonnet-5-5',
       response: { content: [{ text: JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: [{ flash_text: session.pendingFlashes[0].flashes[0], status }] }) }] }
     }),
     embedNeuron: async () => {}, randomUUID: () => 'u',

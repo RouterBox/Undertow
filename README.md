@@ -206,7 +206,7 @@ Every model call goes through one module, `service/llm.js`. Defaults reproduce t
 | `UNDERTOW_LLM_PROVIDER_MODULE` | — | Path to an ESM module that replaces the provider (see below). Relative paths resolve from `service/`. When set, `ANTHROPIC_API_KEY` is no longer required. |
 | `UNDERTOW_QUERY_MODEL` | `claude-haiku-5-5` | Flash selection, session start, spider evaluations. |
 | `UNDERTOW_INGEST_MODEL` | `claude-haiku-5-5` | Gobble and the external / URL / file / historical ingestors. |
-| `UNDERTOW_SUMMARIZE_MODEL` | `claude-sonnet-5` | Dreamer turn summaries and Wonder's deep analysis. |
+| `UNDERTOW_SUMMARIZE_MODEL` | `claude-sonnet-5-5` | Dreamer turn summaries and Wonder's deep analysis. |
 | `UNDERTOW_FALLBACK_MODEL` | query model | Model used after repeated 429/529s. |
 | `ANTHROPIC_API_KEY` | — | Required for the built-in provider. |
 | `ANTHROPIC_WORKSPACE_ID` | — | Sent as `anthropic-workspace-id` (needed by identity-linked keys). |
@@ -222,7 +222,7 @@ export async function createMessage({ model, system, userContent, maxTokens, thi
 }
 ```
 
-`thinking` is `undefined` or `{ type: 'disabled' }` and can be ignored by backends without a thinking mode. Throw an error with `status = 429` or `529` to get Undertow's built-in retry and model fallback. Set the `UNDERTOW_*_MODEL` variables to model ids your backend understands.
+`thinking` is `undefined`, `{ type: 'disabled' }` or, for `claude-sonnet-5-5`, `{ type: 'between_tools' }`, and can be ignored by backends without a thinking mode. Throw an error with `status = 429` or `529` to get Undertow's built-in retry and model fallback. Set the `UNDERTOW_*_MODEL` variables to model ids your backend understands.
 
 ### Local embeddings
 

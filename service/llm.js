@@ -23,7 +23,8 @@
 //
 //   { content: [{ type: 'text', text: '...' }], stop_reason?, usage? }
 //
-// `thinking` is either undefined or { type: 'disabled' }; providers without a
+// `thinking` is undefined, { type: 'disabled' } or, for claude-sonnet-5-5,
+// { type: 'between_tools' } (see thinkingOff); providers without a
 // thinking concept can ignore it. To get the built-in retry/fallback, throw an
 // error with `status = 429` (rate limited) or `status = 529` (overloaded).
 // An optional `export const name = '...'` labels the provider in logs.
@@ -38,7 +39,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_MODELS = Object.freeze({
   query: 'claude-haiku-5-5',      // flash selection, evaluations, session start, spider
   ingest: 'claude-haiku-5-5',     // Gobble / external / URL / file / historical ingest
-  summarize: 'claude-sonnet-5',   // Dreamer turn summaries, Wonder deep analysis
+  summarize: 'claude-sonnet-5-5', // Dreamer turn summaries, Wonder deep analysis
 });
 
 const ROLE_ENV = Object.freeze({
@@ -57,7 +58,15 @@ export function resolveModel(role, env = process.env) {
   return env[ROLE_ENV[role]] || DEFAULT_MODELS[role];
 }
 
-/** Haiku 5.5 and Sonnet 5 think by default and burn small max_tokens budgets before writing any text. */
+/**
+ * The request value that turns thinking off. Sonnet 5.5 rejects
+ * { type: 'disabled' } with a 400 and takes { type: 'between_tools' }.
+ */
+export function thinkingOff(model) {
+  return model.startsWith('claude-sonnet-5-5') ? { type: 'between_tools' } : { type: 'disabled' };
+}
+
+/** Haiku 5.5, Sonnet 5 and Sonnet 5.5 think by default and burn small max_tokens budgets before writing any text. */
 export function shouldDisableThinking(model) {
   return model.startsWith('claude-haiku') || model.startsWith('claude-sonnet-5');
 }
@@ -146,7 +155,7 @@ export async function callLLM(model, system, userContent, maxTokens = 500, { log
         system,
         userContent,
         maxTokens,
-        thinking: shouldDisableThinking(currentModel) ? { type: 'disabled' } : undefined,
+        thinking: shouldDisableThinking(currentModel) ? thinkingOff(currentModel) : undefined,
       });
       const blocks = Array.isArray(message.content) ? message.content : [];
       if (!blocks.some(b => b?.type === 'text' && b.text)) {

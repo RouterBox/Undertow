@@ -36,7 +36,7 @@ async function summarizeWith(connections, { existing = null } = {}) {
       return [];
     },
     callAnthropic: async () => ({
-      model: 'claude-sonnet-5',
+      model: 'claude-sonnet-5-5',
       response: { content: [{ text: JSON.stringify({
         insights: [{ name: 'Gate design', node_type: 'insight', flash_summary: 'One run at a time', body: 'Two sentences of body. Enough to pass.', connections }],
         updates: [], train_of_thought: [], flash_results: []

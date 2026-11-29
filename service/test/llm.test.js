@@ -21,13 +21,13 @@ export async function createMessage(req) {
 }
 `);
 
-test('resolveModel: defaults preserve the historical model ids', () => {
+test('resolveModel: default model ids', () => {
   assert.equal(resolveModel('query', {}), 'claude-haiku-5-5');
   assert.equal(resolveModel('ingest', {}), 'claude-haiku-5-5');
-  assert.equal(resolveModel('summarize', {}), 'claude-sonnet-5');
+  assert.equal(resolveModel('summarize', {}), 'claude-sonnet-5-5');
   assert.equal(resolveModel('fallback', {}), 'claude-haiku-5-5');
   assert.deepEqual({ ...DEFAULT_MODELS }, {
-    query: 'claude-haiku-5-5', ingest: 'claude-haiku-5-5', summarize: 'claude-sonnet-5',
+    query: 'claude-haiku-5-5', ingest: 'claude-haiku-5-5', summarize: 'claude-sonnet-5-5',
   });
 });
 
@@ -41,7 +41,7 @@ test('resolveModel: per-role env overrides; fallback follows the query model', (
   assert.throws(() => resolveModel('nope', {}), /unknown model role/);
 });
 
-test('shouldDisableThinking: haiku and sonnet-5 only', () => {
+test('shouldDisableThinking: haiku, sonnet-5 and sonnet-5-5 only', () => {
   assert.equal(shouldDisableThinking('claude-haiku-5-5'), true);
   assert.equal(shouldDisableThinking('claude-sonnet-5'), true);
   assert.equal(shouldDisableThinking('claude-opus-5-5'), false);
@@ -90,6 +90,8 @@ test('callLLM: disables thinking for haiku, puts text blocks first', async () =>
   });
   await callLLM('claude-opus-5-5', 'sys', 'user', 50, { provider });
   assert.equal(seen[1].thinking, undefined);
+  await callLLM('claude-sonnet-5-5', 'sys', 'user', 50, { provider });
+  assert.deepEqual(seen[2].thinking, { type: 'between_tools' });
 });
 
 test('callLLM: non-retryable error returns null', async () => {
@@ -109,4 +111,11 @@ test('callLLM: overloaded twice falls back to the query model', async () => {
   const out = await callLLM('claude-sonnet-5', 's', 'u', 10, { provider });
   assert.deepEqual(models, ['claude-sonnet-5', 'claude-sonnet-5', resolveModel('fallback')]);
   assert.equal(out.model, resolveModel('fallback'));
+});
+
+test('thinkingOff: Sonnet 5.5 takes between_tools, other models take disabled', async () => {
+  const { thinkingOff } = await import('../llm.js');
+  assert.deepEqual(thinkingOff('claude-sonnet-5-5'), { type: 'between_tools' });
+  assert.deepEqual(thinkingOff('claude-sonnet-5'), { type: 'disabled' });
+  assert.deepEqual(thinkingOff('claude-haiku-5-5'), { type: 'disabled' });
 });

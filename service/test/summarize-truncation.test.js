@@ -14,7 +14,7 @@ const FULL = JSON.stringify({
 // What a reply cut off mid-array looks like: valid so far, never closed.
 const CUT = FULL.slice(0, FULL.length - 20);
 
-const reply = (text, stop_reason) => ({ model: 'claude-sonnet-5', response: { content: [{ text }], stop_reason } });
+const reply = (text, stop_reason) => ({ model: 'claude-sonnet-5-5', response: { content: [{ text }], stop_reason } });
 
 // `responses` is consumed one per model call; null is a failed call.
 function harness(responses) {

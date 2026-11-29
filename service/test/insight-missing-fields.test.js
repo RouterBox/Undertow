@@ -36,7 +36,7 @@ function harness(insights, { failCreateFor } = {}) {
       return [];
     },
     callAnthropic: async () => ({
-      model: 'claude-sonnet-5',
+      model: 'claude-sonnet-5-5',
       response: {
         stop_reason: 'end_turn',
         content: [{ text: JSON.stringify({
