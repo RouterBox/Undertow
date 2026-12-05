@@ -412,3 +412,27 @@ test('typed turn, wired into Stop: evaluated only for a session in a listed dire
   assert.equal(c.noDelivery, 5);
   assert.equal(c.logged, 5);
 });
+
+test('keeper: an agent session known by cwd only takes its channel from a roster entry of any kind; the name never makes a session an agent', async (t) => {
+  const { lookupAgent, rosterName, resetRosterCache } = await import('../agent-roster.js');
+  resetRosterCache();
+  t.after(() => resetRosterCache());
+  const byHand = `opturn-byhand-${RUN}`;
+  const person = `opturn-named-person-${RUN}`;
+  const roster = { contexts: [{ name: 'worker-b', sessionId: byHand, kind: 'manual' }, { name: 'desk', sessionId: person, kind: 'manual' }] };
+  const fetchImpl = async () => ({ ok: true, json: async () => roster });
+  // The kind is not accepted, so the roster does not make either session an agent.
+  assert.equal((await lookupAgent(byHand, { urls: ['http://r1/'], kinds: ['spawned'], fetchImpl })).status, 'not-listed');
+  assert.equal(rosterName(byHand), 'worker-b');
+  assert.equal(rosterName(`opturn-nobody-${RUN}`), null);
+
+  keeper.init({ daemonConfig: { operatorTurnShadow: CFG, agentCwdPatterns: ['agent-home'] } });
+  keeper.recordPrompt(byHand, 'C:/work/agent-home', 'conscious', 'look at the inbox');
+  keeper.recordPrompt(person, 'C:/x', 'conscious', 'hello');
+  const s = keeper.operatorTurnShadow(byHand, 'C:/work/agent-home');
+  assert.equal(s.agent, true);
+  assert.equal(s.channel, 'worker-b');
+  // Named on a roster, but neither an accepted kind nor an agent directory: still a person's session.
+  assert.equal(keeper.isAgentSession(person, 'C:/x').agent, false);
+  assert.equal(keeper.operatorTurnShadow(person, 'C:/x'), null);
+});

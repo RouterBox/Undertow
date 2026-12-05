@@ -18,7 +18,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
-import { lookupAgent } from '../agent-roster.js';
+import { lookupAgent, rosterName } from '../agent-roster.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // UNDERTOW_KEEPER_LEDGER overrides the ledger file (the test run points it at a temp dir).
@@ -476,7 +476,7 @@ const keeper = {
    * feature is off, or the session is neither an agent session nor in a
    * directory of typedTurnCwdPatterns. Else: its config; agent (is it an agent
    * session); the session's channel, the name a roster gave it (null when it
-   * is an agent by cwd only, or the roster entry had no name); and typedCwd
+   * is an agent by cwd only and no roster entry of any kind names it); and typedCwd
    * (its ledger cwd contains one of typedTurnCwdPatterns). No side effects.
    */
   operatorTurnShadow(sessionId, cwd) {
@@ -489,7 +489,7 @@ const keeper = {
     const typedCwd = !!where && patterns.some(p => typeof p === 'string' && p && where.includes(p.toLowerCase()));
     if (!agent && !typedCwd) return null;
     const label = e?.agentFlag;
-    return { config: c, agent, channel: label && label !== 'roster' && label !== 'agent' ? label : null, typedCwd };
+    return { config: c, agent, channel: label && label !== 'roster' && label !== 'agent' ? label : rosterName(sessionId), typedCwd };
   },
 
   /** True when an agent session is to be summarized like a person's (config agentInsights); false sends it through the held tier. */
