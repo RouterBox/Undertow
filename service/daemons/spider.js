@@ -102,7 +102,29 @@ export { findUnspidered, ORPHAN_RETRY_DAYS };
 
 export { recomputeGDS, GDS_NODE_QUERY, GDS_REL_QUERY };
 
-export default {
+// One Spider run at a time per namespace (each namespace is its own graph; null
+// is the live one). Overlapping runs pick the same un-spidered neurons before
+// any has marked them, pay for the same LLM calls, and race each other past the
+// "no edge yet" check into duplicate edges. A run asked for while one is in
+// flight is skipped, not queued: Spider picks its work from graph state, so the
+// next run takes it.
+const running = new Set(); // namespaces with a run in flight
+
+async function oneAtATime(namespace, log, skipped, fn) {
+  const key = namespace ?? null;
+  if (running.has(key)) {
+    log('spider', 'info', `spider run skipped: one is already running for ${key === null ? 'the live graph' : `namespace ${key}`}`);
+    return skipped;
+  }
+  running.add(key);
+  try {
+    return await fn();
+  } finally {
+    running.delete(key);
+  }
+}
+
+const daemon = {
   name: 'spider',
   type: 'downstream',
   description: 'Retroactive edge discovery, graph pruning, and GDS score pre-computation',
@@ -409,4 +431,14 @@ Which of these candidates should be connected to the source? Only include meanin
 
     return { processed: neuronsProcessed, created: edgesCreated, pruned: neuronsPruned, elapsed };
   }
+};
+
+export default {
+  ...daemon,
+  runFullSweep: (args) => oneAtATime(args.namespace, args.log,
+    { skipped: 'already running', mode: 'full', neurons: 0, edgesCreated: 0 },
+    () => daemon.runFullSweep(args)),
+  run: (args) => oneAtATime(args.namespace, args.log,
+    { skipped: 'already running', processed: 0, created: 0, pruned: 0 },
+    () => daemon.run(args)),
 };
