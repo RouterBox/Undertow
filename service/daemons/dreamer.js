@@ -2,7 +2,6 @@
 // Extracted from server.js — no behavior changes
 
 import { resolveModel } from '../llm.js';
-import { readFile } from 'fs/promises';
 import { createHash } from 'crypto';
 import { callWithConnectionRetry, summarizeRetryPending } from '../summarize-retry.js';
 import { nsPredicate, livePredicate } from '../namespaces.js';
@@ -15,7 +14,7 @@ import { gateRun } from '../downstream-gate.js';
 import { recordPursuitDay } from '../pursuit-day.js';
 import { HELD_NAMESPACE, durableKind, nodeTypeForKind, countHeld, heldUpdateName, packConnections } from '../held.js';
 import { tokenize } from './lexical.js';
-import { shadowOperatorTurn } from '../operator-turn.js';
+import { shadowOperatorTurn, readTail, TAIL_STEPS } from '../operator-turn.js';
 
 
 const SUMMARIZE_SYSTEM_PROMPT = `You are Undertow's turn summarizer. Review what happened and extract ONLY what matters for long-term memory.
@@ -173,6 +172,21 @@ function parseTurn(raw) {
   }
   if (prompt === null && reply.length === 0) return null;
   return { prompt, reply, origin };
+}
+
+// The end of a transcript, far enough back to hold the current turn: read in
+// steps (operator-turn.js readTail) and stop at the first that holds the turn's
+// prompt. A long-lived session's transcript runs to over a hundred megabytes,
+// and reading and parsing all of it at every Stop holds up every other request.
+// When no step holds the prompt, the last and largest tail is returned.
+async function readTurnText(path, { steps = TAIL_STEPS, readTailImpl = readTail } = {}) {
+  let raw = '';
+  for (const bytes of steps) {
+    const got = await readTailImpl(path, bytes);
+    raw = got.raw;
+    if (got.whole || parseTurn(raw)?.prompt != null) break;
+  }
+  return raw;
 }
 
 // Build the judge's excerpt from a Claude Code JSONL transcript: the prompt, the
@@ -411,7 +425,7 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   let turnKey = null;
   if (transcript_path) {
     try {
-      const raw = await readFile(transcript_path, 'utf8');
+      const raw = await readTurnText(transcript_path);
       transcript = buildTranscriptExcerpt(raw) ?? stripUndertowInjections(raw).slice(-2000);
       paragraphs = restatementParagraphs(raw);
       turnKey = createHash('sha1').update(`${session_id}\n${transcript}`).digest('hex');
@@ -1122,4 +1136,4 @@ async function summarizeForTurn(deps, keeper) {
 }
 
 export { connectionTarget, echoOf, ECHO_THRESHOLD, restatementOf, assistantParagraphs, restatementParagraphs, parseErrorShape };
-export { buildTranscriptExcerpt, summarizeForTurn, SUMMARIZE_SYSTEM_PROMPT, AGENT_SUMMARIZE_SYSTEM_PROMPT, SESSION_START_SYSTEM_PROMPT, handleSummarize, handleSessionStart, handleRehydrate };
+export { readTurnText, buildTranscriptExcerpt, summarizeForTurn, SUMMARIZE_SYSTEM_PROMPT, AGENT_SUMMARIZE_SYSTEM_PROMPT, SESSION_START_SYSTEM_PROMPT, handleSummarize, handleSessionStart, handleRehydrate };

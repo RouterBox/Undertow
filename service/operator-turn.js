@@ -35,7 +35,7 @@ const TIMEOUT_MS = 1500;
 // How much of the end of a transcript is read, in steps: a turn nearly always
 // starts within the first; a long-lived session's transcript can be far larger
 // than the last, and decoding all of it would hold up every other request.
-const TAIL_STEPS = [2 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024];
+export const TAIL_STEPS = [2 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024];
 const MAX_ENTRIES = 20000;  // transcript lines read back from the end looking for the turn's start
 const MAX_ITEMS = 50;       // delivered messages judged per turn
 const MAX_CREDITED = 5000;  // messages remembered as already credited
