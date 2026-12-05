@@ -42,7 +42,7 @@ const DEFAULTS = { enabled: false, towerUrl: '', lobbyChannel: 'lobby', personal
 // memory only: after a restart a message shown again could be credited again.
 const credited = new Set();
 
-const zero = () => ({ turns: 0, operator: 0, lobbyUnaddressed: 0, agent: 0, personalYes: 0, towerFailures: 0, byReason: {}, typed: 0, notTyped: 0, operatorAndTyped: 0 });
+const zero = () => ({ turns: 0, operator: 0, lobbyUnaddressed: 0, agent: 0, personalYes: 0, towerFailures: 0, byReason: {}, typed: 0, notTyped: 0, operatorAndTyped: 0, noDelivery: 0, logged: 0 });
 let counters = zero();
 
 /** Counters since the last restart (GET /undertow/keeper). */
@@ -244,7 +244,10 @@ export function typedTurn(habituation, agentId) {
  * keeper.operatorTurnShadow() returned: null when the feature is off or the
  * session is neither an agent session nor in a typed-turn directory (nothing
  * happens: no read, no call, no log), else { config, agent, channel, typedCwd }.
- * Logs one line per turn and counts it. Never throws.
+ * Every turn is counted. A line is logged only for a turn that had a delivery
+ * (a message in the turn's tool results, whatever was decided about it) or
+ * that carries a typed-turn decision; the rest are counted under noDelivery.
+ * Never throws.
  */
 export async function shadowOperatorTurn({ shadow, sessionId, transcriptPath, stopAt = null, habituation = null, agentId = null, log = () => {}, fetchImpl, timeoutMs, readFileImpl = readFile }) {
   if (!shadow) return null;
@@ -280,6 +283,9 @@ export async function shadowOperatorTurn({ shadow, sessionId, transcriptPath, st
   if (/^tower-/.test(record.reason) || record.items.some(i => /^tower-/.test(i.result))) counters.towerFailures++;
   counters.byReason[record.reason] = (counters.byReason[record.reason] || 0) + 1;
 
+  if (!record.items.length) counters.noDelivery++;
+  if (!record.items.length && !record.typed) return record;
+  counters.logged++;
   try { await log('operator-turn', 'info', `shadow: ${record.decision} (${record.reason})${record.typed ? `, ${record.typed.decision} (${record.typed.reason})` : ''}, session ${session}`, { shadow: record }); } catch { /* a log failure is not the turn's problem */ }
   return record;
 }

@@ -454,8 +454,11 @@ Dreamer waiting for it, with a 1.5 second limit. A turn with no delivered
 message makes no call. A tower that is down, slow or answers something else
 gives an agent turn with the reason logged.
 
-**What is logged.** One line per Stop of an agent session (or of a session in
-a typed-turn directory, below), endpoint
+**What is logged.** One line per Stop of an agent session whose turn had a
+delivery: a message seen in the turn's tool results, whatever was decided about
+it. A turn with no delivery is not logged; it is counted (`noDelivery`), so
+the counters still cover every Stop of an agent session. A session in a
+typed-turn directory (below) gets its line either way. The line has endpoint
 `operator-turn`, with a `shadow` object: `session` (first 8 characters),
 `channel`, `habituation` (`none`, `plumbing` or `repeat`), `decision`
 (`operator`, `lobby-unaddressed` or `agent`), `reason`, `origin` (the
@@ -468,7 +471,11 @@ never logged. Reasons: `own-channel`, `lobby-named` (operator);
 `not-operator`, `already-credited`, `no-channel`, `no-transcript`,
 `no-turn-start`, `no-tower-url`, `tower-timeout`, `tower-unreachable`,
 `tower-status`, `tower-junk`, `shadow-error` (agent). `GET /undertow/keeper`
-carries the counters since the last restart under `operatorTurnShadow`.
+carries the counters since the last restart under `operatorTurnShadow`:
+`turns` (every Stop judged) = `operator` + `lobbyUnaddressed` + `agent` (+ the
+typed-only turns of sessions that are not agent sessions); `noDelivery` (turns
+with no delivery, part of `agent`), `logged` (lines written), `byReason`,
+`personalYes`, `towerFailures`.
 
 **A second rule in the same line: typed turn.** For a session whose ledger
 cwd contains an entry of `typedTurnCwdPatterns` (case-insensitive substrings;
@@ -494,8 +501,12 @@ list empty, every operator turn is `unknown`.
 the tower as the person makes an operator-looking line, and only the tower can
 close that. The channel is the roster's name for the session, so the roster
 and the tower must be the same launcher; a session that is an agent by
-directory only has no channel. One tower is asked: a session that polls a
-second tower gets `no-tower-line` for that tower's messages. A turn whose
+directory only has no channel. Only one tower URL is supported: a message
+delivered from a second tower always reads as `no-tower-line`, so a turn that
+heard the person through another tower is never an operator turn. No token is
+sent to the tower: if the tower ever requires one, every asked turn gets
+`tower-status` and is counted in `towerFailures`, so the outage shows in the
+counters rather than failing silently. A turn whose
 inbox output was cut short or reformatted has no readable seq and stays an
 agent turn. Credit is kept in memory, so after a restart a message shown again
 could be credited again. A turn the person typed at an agent's terminal is not

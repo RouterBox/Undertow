@@ -227,7 +227,7 @@ function transcriptFile(raw) {
   return path;
 }
 
-test('shadow: one structured log line per turn, counted, and no message text in it', async () => {
+test('shadow: one structured log line per turn with a delivery, every turn counted, and no message text in it', async () => {
   resetOperatorShadow();
   const tower = fakeTower({ [CHANNEL]: [{ seq: 41, at: T1, role: 'user', from: 'desk', text: SECRET, voice: false }] });
   const logs = [];
@@ -247,21 +247,31 @@ test('shadow: one structured log line per turn, counted, and no message text in 
   assert.equal(r.habituation, 'plumbing');
   assert.ok(!JSON.stringify(logs).includes('ferns'), 'message text must not be logged');
 
-  // No channel, no transcript, no tower URL: each is an agent turn with its reason, and no tower call.
+  // A turn with no delivery is counted, not logged, and makes no tower call.
   const before = tower.hits.length;
+  const quiet = transcriptFile(jsonl(prompt(), toolResult(batch(CHANNEL, [heartbeat])), says('nothing new')));
+  const none = await shadowOperatorTurn({ shadow, sessionId: 's', transcriptPath: quiet, log, fetchImpl: tower.fetchImpl });
+  assert.equal(none.decision, 'agent');
+  assert.equal(none.reason, 'no-delivery');
+  assert.equal(logs.length, 1);
+  assert.equal(operatorShadowCounters().noDelivery, 1);
+  // No channel, no transcript, no tower URL: each is an agent turn with its reason, no line and no tower call.
   assert.equal((await shadowOperatorTurn({ shadow: { config: CFG, channel: null }, sessionId: 's', transcriptPath: path, log, fetchImpl: tower.fetchImpl })).reason, 'no-channel');
   assert.equal((await shadowOperatorTurn({ shadow, sessionId: 's', transcriptPath: join(tmpdir(), 'undertow-no-such-file.jsonl'), log, fetchImpl: tower.fetchImpl })).reason, 'no-transcript');
   assert.equal((await shadowOperatorTurn({ shadow, sessionId: 's', log, fetchImpl: tower.fetchImpl })).reason, 'no-transcript');
   assert.equal((await shadowOperatorTurn({ shadow: { config: { ...CFG, towerUrl: '' }, channel: CHANNEL }, sessionId: 's', transcriptPath: path, log, fetchImpl: tower.fetchImpl })).reason, 'no-tower-url');
   assert.equal(tower.hits.length, before);
+  assert.equal(logs.length, 1);
   // A log function that throws does not make the shadow throw.
   await shadowOperatorTurn({ shadow, sessionId: 's', transcriptPath: path, log: () => { throw new Error('disk full'); }, fetchImpl: tower.fetchImpl });
 
   const c = operatorShadowCounters();
-  assert.equal(c.turns, 6);
+  assert.equal(c.turns, 7);
   assert.equal(c.operator, 1);
-  assert.equal(c.agent, 5);
-  assert.deepEqual(c.byReason, { 'own-channel': 1, 'no-channel': 1, 'no-transcript': 2, 'no-tower-url': 1, 'already-credited': 1 });
+  assert.equal(c.agent, 6);
+  assert.equal(c.noDelivery, 5);
+  assert.equal(c.logged, 2);
+  assert.deepEqual(c.byReason, { 'own-channel': 1, 'no-delivery': 1, 'no-channel': 1, 'no-transcript': 2, 'no-tower-url': 1, 'already-credited': 1 });
 });
 
 // --- wired into Stop: off means nothing at all; on changes nothing but the log ---
@@ -398,4 +408,7 @@ test('typed turn, wired into Stop: evaluated only for a session in a listed dire
   assert.equal(c.notTyped, 3);
   assert.equal(c.agent, 1);
   assert.equal(c.operatorAndTyped, 0);
+  // None of these turns had a delivery; each was logged for its typed-turn decision.
+  assert.equal(c.noDelivery, 5);
+  assert.equal(c.logged, 5);
 });
