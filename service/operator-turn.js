@@ -22,7 +22,12 @@
 // is logged as lobby-unaddressed, never as an operator turn. Each message is
 // credited once: a later turn that shows it again is an agent turn.
 //
-// Never logged: message text. The tower is only ever read (GET /transcript).
+// A second shadow rule, "typed turn", is logged in the same line for sessions
+// whose directory is listed in typedTurnCwdPatterns: the turn would be a typed
+// operator turn when the Keeper did not habituate its prompt for any reason and
+// the Stop did not come from inside a subagent. It reads nothing.
+//
+// Never logged: message or prompt text. The tower is only ever read (GET /transcript).
 
 import { readFile } from 'fs/promises';
 
@@ -37,7 +42,7 @@ const DEFAULTS = { enabled: false, towerUrl: '', lobbyChannel: 'lobby', personal
 // memory only: after a restart a message shown again could be credited again.
 const credited = new Set();
 
-const zero = () => ({ turns: 0, operator: 0, lobbyUnaddressed: 0, agent: 0, personalYes: 0, towerFailures: 0, byReason: {} });
+const zero = () => ({ turns: 0, operator: 0, lobbyUnaddressed: 0, agent: 0, personalYes: 0, towerFailures: 0, byReason: {}, typed: 0, notTyped: 0, operatorAndTyped: 0 });
 let counters = zero();
 
 /** Counters since the last restart (GET /undertow/keeper). */
@@ -224,17 +229,30 @@ export async function judgeTurn({ raw, channel, stopAt = null, config = {}, fetc
 }
 
 /**
+ * The "typed turn" rule. `habituation` is the Keeper's reason for the turn's
+ * prompt (null: a normal prompt); any reason, also one added later, means the
+ * prompt was not typed. A hook event from inside a subagent never counts.
+ */
+export function typedTurn(habituation, agentId) {
+  if (agentId) return { decision: 'not-typed', reason: 'subagent' };
+  if (habituation) return { decision: 'not-typed', reason: `habituated-${String(habituation).toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30) || 'other'}` };
+  return { decision: 'typed', reason: 'normal-prompt' };
+}
+
+/**
  * Shadow entry, called at Stop and not awaited. `shadow` is what
  * keeper.operatorTurnShadow() returned: null when the feature is off or the
- * session is not an agent session (nothing happens: no read, no call, no log),
- * else { config, channel }. Logs one line per turn and counts it. Never throws.
+ * session is neither an agent session nor in a typed-turn directory (nothing
+ * happens: no read, no call, no log), else { config, agent, channel, typedCwd }.
+ * Logs one line per turn and counts it. Never throws.
  */
-export async function shadowOperatorTurn({ shadow, sessionId, transcriptPath, stopAt = null, habituation = null, log = () => {}, fetchImpl, timeoutMs, readFileImpl = readFile }) {
+export async function shadowOperatorTurn({ shadow, sessionId, transcriptPath, stopAt = null, habituation = null, agentId = null, log = () => {}, fetchImpl, timeoutMs, readFileImpl = readFile }) {
   if (!shadow) return null;
   let record;
   try {
     const towerUrl = typeof shadow.config?.towerUrl === 'string' ? shadow.config.towerUrl.trim() : '';
-    if (!towerUrl) record = { decision: 'agent', reason: 'no-tower-url', items: [] };
+    if (shadow.agent === false) record = { decision: 'none', reason: 'not-agent-session', items: [] };
+    else if (!towerUrl) record = { decision: 'agent', reason: 'no-tower-url', items: [] };
     else if (!shadow.channel) record = { decision: 'agent', reason: 'no-channel', items: [] };
     else if (!transcriptPath) record = { decision: 'agent', reason: 'no-transcript', items: [] };
     else {
@@ -249,15 +267,19 @@ export async function shadowOperatorTurn({ shadow, sessionId, transcriptPath, st
   }
   const session = String(sessionId || 'default').slice(0, 8);
   record = { session, channel: shadow.channel || null, habituation: habituation || 'none', ...record };
+  if (shadow.typedCwd) {
+    record.typed = typedTurn(habituation, agentId);
+    if (record.typed.decision === 'typed') { counters.typed++; if (record.decision === 'operator') counters.operatorAndTyped++; } else counters.notTyped++;
+  }
 
   counters.turns++;
   if (record.decision === 'operator') counters.operator++;
   else if (record.decision === 'lobby-unaddressed') counters.lobbyUnaddressed++;
-  else counters.agent++;
+  else if (record.decision === 'agent') counters.agent++;
   if (record.personal === 'yes') counters.personalYes++;
   if (/^tower-/.test(record.reason) || record.items.some(i => /^tower-/.test(i.result))) counters.towerFailures++;
   counters.byReason[record.reason] = (counters.byReason[record.reason] || 0) + 1;
 
-  try { await log('operator-turn', 'info', `shadow: ${record.decision} (${record.reason}), session ${session}`, { shadow: record }); } catch { /* a log failure is not the turn's problem */ }
+  try { await log('operator-turn', 'info', `shadow: ${record.decision} (${record.reason})${record.typed ? `, ${record.typed.decision} (${record.typed.reason})` : ''}, session ${session}`, { shadow: record }); } catch { /* a log failure is not the turn's problem */ }
   return record;
 }

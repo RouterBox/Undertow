@@ -445,7 +445,7 @@ turn.
 **Config** (`daemons.keeper.operatorTurnShadow`; read at service start):
 
 ```json
-{ "enabled": false, "towerUrl": "", "lobbyChannel": "lobby", "personalTerms": [] }
+{ "enabled": false, "towerUrl": "", "lobbyChannel": "lobby", "personalTerms": [], "typedTurnCwdPatterns": [] }
 ```
 
 `towerUrl` is the tower's base URL; only `GET <towerUrl>/transcript?context=&since=&before=&limit=`
@@ -454,7 +454,8 @@ Dreamer waiting for it, with a 1.5 second limit. A turn with no delivered
 message makes no call. A tower that is down, slow or answers something else
 gives an agent turn with the reason logged.
 
-**What is logged.** One line per Stop of an agent session, endpoint
+**What is logged.** One line per Stop of an agent session (or of a session in
+a typed-turn directory, below), endpoint
 `operator-turn`, with a `shadow` object: `session` (first 8 characters),
 `channel`, `habituation` (`none`, `plumbing` or `repeat`), `decision`
 (`operator`, `lobby-unaddressed` or `agent`), `reason`, `origin` (the
@@ -468,6 +469,21 @@ never logged. Reasons: `own-channel`, `lobby-named` (operator);
 `no-turn-start`, `no-tower-url`, `tower-timeout`, `tower-unreachable`,
 `tower-status`, `tower-junk`, `shadow-error` (agent). `GET /undertow/keeper`
 carries the counters since the last restart under `operatorTurnShadow`.
+
+**A second rule in the same line: typed turn.** For a session whose ledger
+cwd contains an entry of `typedTurnCwdPatterns` (case-insensitive substrings;
+empty by default, and then this rule does nothing), the line also carries
+`typed`: `{decision: "typed", reason: "normal-prompt"}` when the Keeper did
+not habituate the turn's prompt, else `{decision: "not-typed", reason}` with
+`habituated-<the Keeper's reason>` (`repeat`, `plumbing`, or any reason added
+later) or `subagent` (the Stop event carries `agent_id`). It reads no
+transcript and makes no call. Such a session gets a line even when it is not
+an agent session; the first rule is then not evaluated (`decision: "none"`,
+`reason: "not-agent-session"`). The counters add `typed`, `notTyped` and
+`operatorAndTyped`. Limits: the Keeper's reason is kept per session in memory
+(last prompt wins), so a Stop after a restart, or a Stop whose prompt never
+passed UserPromptSubmit, reads as typed; and a person's prompt repeated word
+for word is a `repeat`, so not typed.
 
 **Personal.** `personal` is `yes` when one of `personalTerms` (whole words,
 any case) is in the person's message, otherwise `unknown`. It is never `no`:

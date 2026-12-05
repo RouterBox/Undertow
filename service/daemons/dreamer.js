@@ -1085,7 +1085,7 @@ async function summarizeForTurn(deps, keeper) {
   const stopAt = Date.now();
   const shadow = () => {
     try {
-      shadowOperatorTurn({ shadow: keeper.operatorTurnShadow(sid, deps.req_body.cwd), sessionId: sid, transcriptPath: deps.req_body.transcript_path, stopAt, habituation: reason, log: deps.log }).catch(() => {});
+      shadowOperatorTurn({ shadow: keeper.operatorTurnShadow(sid, deps.req_body.cwd), sessionId: sid, transcriptPath: deps.req_body.transcript_path, stopAt, habituation: reason, agentId: deps.req_body.agent_id, log: deps.log }).catch(() => {});
     } catch { /* shadow only: a failure here is not the turn's problem */ }
   };
   if (reason === 'repeat') {

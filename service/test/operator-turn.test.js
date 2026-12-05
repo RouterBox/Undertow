@@ -11,7 +11,7 @@ import { join } from 'path';
 
 import keeper from '../daemons/keeper.js';
 import { summarizeForTurn } from '../daemons/dreamer.js';
-import { turnDeliveries, judgeTurn, shadowOperatorTurn, operatorShadowCounters, resetOperatorShadow } from '../operator-turn.js';
+import { turnDeliveries, judgeTurn, shadowOperatorTurn, typedTurn, operatorShadowCounters, resetOperatorShadow } from '../operator-turn.js';
 
 const TOWER = 'http://tower.test';
 const CHANNEL = 'worker-a';
@@ -325,4 +325,77 @@ test('feature off (the default): no tower call, no log line, and the turn is sum
   assert.deepEqual(on.calls, off.calls);
   assert.deepEqual(on.logs.filter(l => l[0] !== 'operator-turn').map(l => l[2].replace(/opturn-o\w*/g, 'sid')), off.logs.map(l => l[2].replace(/opturn-o\w*/g, 'sid')));
   assert.equal(operatorShadowCounters().towerFailures, 1);
+});
+
+// --- the second shadow rule: typed turn ---
+
+test('typed turn: a normal prompt is typed; any habituation reason, or a subagent event, is not', () => {
+  assert.deepEqual(typedTurn(null, undefined), { decision: 'typed', reason: 'normal-prompt' });
+  assert.deepEqual(typedTurn('plumbing'), { decision: 'not-typed', reason: 'habituated-plumbing' });
+  assert.deepEqual(typedTurn('repeat'), { decision: 'not-typed', reason: 'habituated-repeat' });
+  // A reason the Keeper does not have yet works without a change here.
+  assert.deepEqual(typedTurn('scheduled'), { decision: 'not-typed', reason: 'habituated-scheduled' });
+  assert.deepEqual(typedTurn('Some New Reason!'), { decision: 'not-typed', reason: 'habituated-somenewreason' });
+  assert.deepEqual(typedTurn(null, 'agent-7'), { decision: 'not-typed', reason: 'subagent' });
+});
+
+test('typed turn, wired into Stop: evaluated only for a session in a listed directory', async (t) => {
+  resetOperatorShadow();
+  const realFetch = globalThis.fetch;
+  const fetched = [];
+  globalThis.fetch = async (url) => { fetched.push(String(url)); throw new Error('no network in tests'); };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const PLUMBING = '<task-notification><task-id>abc</task-id>done</task-notification>';
+  const SECRET_PROMPT = 'remember to book the ferry tickets';
+  // One Stop for a session in `cwd` after the given prompts; returns the shadow log lines.
+  const stop = async (cfg, sid, cwd, prompts, body = {}) => {
+    keeper.init({ daemonConfig: { operatorTurnShadow: cfg } });
+    for (const p of prompts) keeper.recordPrompt(sid, cwd, 'conscious', p);
+    const h = stubs(sid, undefined);
+    Object.assign(h.deps.req_body, { cwd }, body);
+    await summarizeForTurn(h.deps, keeper);
+    await settle();
+    return h.logs.filter(l => l[0] === 'operator-turn');
+  };
+  const LISTED = { ...CFG, typedTurnCwdPatterns: ['Desk-Work'] };
+
+  // List empty: nothing for a person's session, whatever its directory.
+  assert.deepEqual(await stop(CFG, `typed-empty-${RUN}`, 'C:/places/desk-work', [SECRET_PROMPT]), []);
+  // A directory that is not listed: not evaluated.
+  assert.deepEqual(await stop(LISTED, `typed-other-${RUN}`, 'C:/places/elsewhere', [SECRET_PROMPT]), []);
+  assert.equal(operatorShadowCounters().turns, 0);
+
+  // Listed directory, normal prompt: typed. The session is no agent session, so the first rule is not evaluated.
+  const typed = await stop(LISTED, `typed-yes-${RUN}`, 'C:/places/desk-work', [SECRET_PROMPT]);
+  assert.equal(typed.length, 1);
+  assert.equal(typed[0][2], 'shadow: none (not-agent-session), typed (normal-prompt), session typed-ye');
+  assert.deepEqual(typed[0][3].shadow, { session: 'typed-ye', channel: null, habituation: 'none', decision: 'none', reason: 'not-agent-session', items: [], typed: { decision: 'typed', reason: 'normal-prompt' } });
+  assert.ok(!JSON.stringify(typed).includes('ferry'), 'prompt text must not be logged');
+
+  // Plumbing, a repeat, and a subagent's event: not typed.
+  const plumbing = await stop(LISTED, `typed-plumb-${RUN}`, 'C:/places/desk-work', [PLUMBING]);
+  assert.deepEqual(plumbing[0][3].shadow.typed, { decision: 'not-typed', reason: 'habituated-plumbing' });
+  const repeat = await stop(LISTED, `typed-repeat-${RUN}`, 'C:/places/desk-work', ['tick', 'tick']);
+  assert.deepEqual(repeat[0][3].shadow.typed, { decision: 'not-typed', reason: 'habituated-repeat' });
+  const sub = await stop(LISTED, `typed-sub-${RUN}`, 'C:/places/desk-work', [SECRET_PROMPT], { agent_id: 'agent-7' });
+  assert.deepEqual(sub[0][3].shadow.typed, { decision: 'not-typed', reason: 'subagent' });
+
+  // An agent session in a listed directory carries both decisions in one line.
+  const sid = `typed-agent-${RUN}`;
+  keeper.init({ daemonConfig: { operatorTurnShadow: LISTED } });
+  keeper.recordPrompt(sid, 'C:/places/desk-work', 'conscious', SECRET_PROMPT);
+  keeper.markAgent(sid, CHANNEL);
+  const both = await stop(LISTED, sid, 'C:/places/desk-work', []);
+  assert.equal(both.length, 1);
+  assert.equal(both[0][3].shadow.decision, 'agent');
+  assert.equal(both[0][3].shadow.reason, 'no-transcript');
+  assert.deepEqual(both[0][3].shadow.typed, { decision: 'typed', reason: 'normal-prompt' });
+
+  assert.deepEqual(fetched, []);
+  const c = operatorShadowCounters();
+  assert.equal(c.turns, 5);
+  assert.equal(c.typed, 2);
+  assert.equal(c.notTyped, 3);
+  assert.equal(c.agent, 1);
+  assert.equal(c.operatorAndTyped, 0);
 });

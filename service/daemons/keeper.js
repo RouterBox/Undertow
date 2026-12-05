@@ -82,7 +82,9 @@ const defaults = {
   // default). towerUrl is the base URL of the message tower whose transcript
   // says which lines are the operator's; lobbyChannel is its shared room;
   // personalTerms are words that mark an operator message as personal.
-  operatorTurnShadow: { enabled: false, towerUrl: '', lobbyChannel: 'lobby', personalTerms: [] },
+  // typedTurnCwdPatterns (case-insensitive cwd substrings) names the sessions
+  // for which the second shadow rule, "typed turn", is also logged.
+  operatorTurnShadow: { enabled: false, towerUrl: '', lobbyChannel: 'lobby', personalTerms: [], typedTurnCwdPatterns: [] },
 };
 
 const VALID_KINDS = new Set(['agent', 'human']);
@@ -471,16 +473,23 @@ const keeper = {
 
   /**
    * Shadow detection of operator turns (../operator-turn.js). Null when the
-   * feature is off or the session is not an agent session; else its config and
-   * the session's channel: the name a roster gave it (null when it is an agent
-   * by cwd only, or the roster entry had no name). No side effects.
+   * feature is off, or the session is neither an agent session nor in a
+   * directory of typedTurnCwdPatterns. Else: its config; agent (is it an agent
+   * session); the session's channel, the name a roster gave it (null when it
+   * is an agent by cwd only, or the roster entry had no name); and typedCwd
+   * (its ledger cwd contains one of typedTurnCwdPatterns). No side effects.
    */
   operatorTurnShadow(sessionId, cwd) {
     const c = config.operatorTurnShadow;
     if (!config.enabled || !c || c.enabled !== true) return null;
-    if (!keeper.isAgentSession(sessionId, cwd).agent) return null;
-    const label = ledger.get(sessionId)?.agentFlag;
-    return { config: c, channel: label && label !== 'roster' && label !== 'agent' ? label : null };
+    const e = ledger.get(sessionId);
+    const agent = keeper.isAgentSession(sessionId, cwd).agent;
+    const where = String(e?.cwd || '').toLowerCase();
+    const patterns = Array.isArray(c.typedTurnCwdPatterns) ? c.typedTurnCwdPatterns : [];
+    const typedCwd = !!where && patterns.some(p => typeof p === 'string' && p && where.includes(p.toLowerCase()));
+    if (!agent && !typedCwd) return null;
+    const label = e?.agentFlag;
+    return { config: c, agent, channel: label && label !== 'roster' && label !== 'agent' ? label : null, typedCwd };
   },
 
   /** True when an agent session is to be summarized like a person's (config agentInsights); false sends it through the held tier. */

@@ -56,7 +56,8 @@
         "enabled": false,
         "towerUrl": "",
         "lobbyChannel": "lobby",
-        "personalTerms": []
+        "personalTerms": [],
+        "typedTurnCwdPatterns": []
       }
     },
     "tapestry": {
