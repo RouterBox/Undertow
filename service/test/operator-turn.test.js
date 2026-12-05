@@ -436,3 +436,28 @@ test('keeper: an agent session known by cwd only takes its channel from a roster
   assert.equal(keeper.isAgentSession(person, 'C:/x').agent, false);
   assert.equal(keeper.operatorTurnShadow(person, 'C:/x'), null);
 });
+
+test('shadow: only the end of a transcript is read, further back only while the turn start is not in it', async () => {
+  const { readTail } = await import('../operator-turn.js');
+  const filler = Array.from({ length: 400 }, (_, i) => JSON.stringify({ type: 'assistant', n: i, pad: 'x'.repeat(200) })).join('\n');
+  const turn = jsonl(prompt(), toolResult(batch(CHANNEL, [ownItem(77, T1)])));
+  const path = transcriptFile(`${filler}\n${turn}`);
+  // A tail that starts mid-line drops the broken first line and says it is not the whole file.
+  const part = await readTail(path, 300);
+  assert.equal(part.whole, false);
+  for (const line of part.raw.split('\n').filter(Boolean)) JSON.parse(line);
+  assert.equal((await readTail(path, 10 * 1024 * 1024)).whole, true);
+
+  resetOperatorShadow();
+  const sizes = [];
+  const readFileImpl = async (p, bytes) => { sizes.push(bytes); return readTail(p, bytes); };
+  const { fetchImpl } = fakeTower({ [CHANNEL]: [{ seq: 77, at: T1, role: 'user', text: SECRET }] });
+  const shadow = { config: CFG, agent: true, channel: CHANNEL, typedCwd: false };
+  // First step too small to hold the turn start, the second holds it: two reads, then the usual answer.
+  const rec = await shadowOperatorTurn({ shadow, sessionId: 'tail-1', transcriptPath: path, readFileImpl, fetchImpl, tailSteps: [200, 1024 * 1024] });
+  assert.deepEqual(sizes, [200, 1024 * 1024]);
+  assert.equal(rec.decision, 'operator');
+  // Steps that never reach the turn start: no turn start, and nothing invented.
+  const none = await shadowOperatorTurn({ shadow, sessionId: 'tail-2', transcriptPath: path, readFileImpl, fetchImpl, tailSteps: [100, 200] });
+  assert.equal(none.reason, 'no-turn-start');
+});
