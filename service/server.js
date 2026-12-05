@@ -1027,7 +1027,7 @@ app.post('/undertow/spider', async (req, res) => {
   try {
     const args = { runCypher, callAnthropic, config: getDaemonConfig('spider'), log, namespace: spiderNs };
     const result = fullSweep ? await spider.runFullSweep(args) : await spider.run(args);
-    log('spider', 'info', `spider ${fullSweep ? 'full sweep' : 'run'} complete`, { detail: JSON.stringify(result) });
+    log('spider', 'info', `spider ${fullSweep ? 'full sweep' : 'run'} ${result.skipped ? 'skipped' : 'complete'}`, { detail: JSON.stringify(result) });
   } catch (e) {
     log('spider', 'error', `spider failed: ${e.message}`);
   }
@@ -1049,7 +1049,7 @@ app.post('/undertow/ingest-vault', async (req, res) => {
       const mode = req.body.spider === 'full' ? 'full' : 'incremental';
       const args = { runCypher, callAnthropic, config: getDaemonConfig('spider'), log, namespace };
       (mode === 'full' ? spider.runFullSweep(args) : spider.run(args))
-        .then((r) => log('spider', 'info', `post-import spider (${mode}) complete`, { detail: JSON.stringify(r) }))
+        .then((r) => log('spider', 'info', `post-import spider (${mode}) ${r.skipped ? 'skipped' : 'complete'}`, { detail: JSON.stringify(r) }))
         .catch((e) => log('spider', 'error', `post-import spider failed: ${e.message}`));
       result.spider = `${mode} started`;
     }
