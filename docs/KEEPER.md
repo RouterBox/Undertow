@@ -463,6 +463,108 @@ insights about the same event are not detected as duplicates; and train of
 thought is unchanged, so an agent session's topics and temporal edges still go
 to the live graph with no origin recorded (issues #20 and #21).
 
+### 6. Operator turns: shadow detection (logs only)
+
+Who is on the other end is decided per session, never per turn. On a
+deployment where a person speaks to their agents through a launcher's message
+tower, their words arrive inside agent sessions, so every turn that hears them
+is an agent turn and is held like the rest. `service/operator-turn.js` measures
+how many turns that is. **It is a shadow: it logs and counts, and changes
+nothing that is written, held, released, flashed or classified.** It is off by
+default.
+
+**The rule.** A turn of an agent session is an operator turn only when both
+hold:
+
+1. the tower's transcript has a line marked `role: "user"` in the session's
+   own channel (the name the roster gave the session), and
+2. that same message, by `seq` **and** by time (`at`), was delivered in the
+   turn's own tool results: an inbox batch `{"name": <channel>, "messages": [...]}`
+   printed since the turn's prompt.
+
+The tower says who spoke; the transcript says which turn heard it. Text in a
+tool result cannot pass 1, and a line nobody was handed cannot pass 2, so an
+agent that quotes or relays the person to another agent does not make an
+operator turn for the second agent. Seq numbers are not unique across towers,
+so a seq whose time differs from the tower's line is a collision, not a match.
+Each message is credited to one turn: the one that read it. A later turn that
+shows it again, and follow-up turns of the same work, are agent turns.
+
+A line in the shared room counts only when it names the agent: the tower's
+`mentions` list has the name, or the text opens with it. A room line from the
+person that does not is logged as `lobby-unaddressed` and is never an operator
+turn.
+
+**Config** (`daemons.keeper.operatorTurnShadow`; read at service start):
+
+```json
+{ "enabled": false, "towerUrl": "", "lobbyChannel": "lobby", "personalTerms": [], "typedTurnCwdPatterns": [] }
+```
+
+`towerUrl` is the tower's base URL; only `GET <towerUrl>/transcript?context=&since=&before=&limit=`
+is ever called, at Stop, after the hook response has been sent and without
+Dreamer waiting for it, with a 1.5 second limit. A turn with no delivered
+message makes no call. A tower that is down, slow or answers something else
+gives an agent turn with the reason logged.
+
+**What is logged.** One line per Stop of an agent session whose turn had a
+delivery: a message seen in the turn's tool results, whatever was decided about
+it. A turn with no delivery is not logged; it is counted (`noDelivery`), so
+the counters still cover every Stop of an agent session. A session in a
+typed-turn directory (below) gets its line either way. The line has endpoint
+`operator-turn`, with a `shadow` object: `session` (first 8 characters),
+`channel`, `habituation` (`none`, `plumbing` or `repeat`), `decision`
+(`operator`, `lobby-unaddressed` or `agent`), `reason`, `origin` (the
+`turnOrigin` of the turn's prompt), `turnStartedAt`, `items` (per delivered
+message: `seq`, `at`, `where` `own`/`lobby`, `result`, and for a line of the
+person's `input` `voice`/`typed`/`unknown` and, in the room, `named`
+`mention`/`leading`/`inline`/`none`), `personal` and `towerMs`. Message text is
+never logged. Reasons: `own-channel`, `lobby-named` (operator);
+`lobby-unaddressed`; `no-delivery`, `no-tower-line`, `seq-collision`,
+`not-operator`, `already-credited`, `no-channel`, `no-transcript`,
+`no-turn-start`, `no-tower-url`, `tower-timeout`, `tower-unreachable`,
+`tower-status`, `tower-junk`, `shadow-error` (agent). `GET /undertow/keeper`
+carries the counters since the last restart under `operatorTurnShadow`:
+`turns` (every Stop judged) = `operator` + `lobbyUnaddressed` + `agent` (+ the
+typed-only turns of sessions that are not agent sessions); `noDelivery` (turns
+with no delivery, part of `agent`), `logged` (lines written), `byReason`,
+`personalYes`, `towerFailures`.
+
+**A second rule in the same line: typed turn.** For a session whose ledger
+cwd contains an entry of `typedTurnCwdPatterns` (case-insensitive substrings;
+empty by default, and then this rule does nothing), the line also carries
+`typed`: `{decision: "typed", reason: "normal-prompt"}` when the Keeper did
+not habituate the turn's prompt, else `{decision: "not-typed", reason}` with
+`habituated-<the Keeper's reason>` (`repeat`, `plumbing`, or any reason added
+later) or `subagent` (the Stop event carries `agent_id`). It reads no
+transcript and makes no call. Such a session gets a line even when it is not
+an agent session; the first rule is then not evaluated (`decision: "none"`,
+`reason: "not-agent-session"`). The counters add `typed`, `notTyped` and
+`operatorAndTyped`. Limits: the Keeper's reason is kept per session in memory
+(last prompt wins), so a Stop after a restart, or a Stop whose prompt never
+passed UserPromptSubmit, reads as typed; and a person's prompt repeated word
+for word is a `repeat`, so not typed.
+
+**Personal.** `personal` is `yes` when one of `personalTerms` (whole words,
+any case) is in the person's message, otherwise `unknown`. It is never `no`:
+a word list can show that a message is personal, not that it is not. With the
+list empty, every operator turn is `unknown`.
+
+**Limits.** The tower's mark is a convention: a local process that posts to
+the tower as the person makes an operator-looking line, and only the tower can
+close that. The channel is the roster's name for the session, so the roster
+and the tower must be the same launcher; a session that is an agent by
+directory only has no channel. Only one tower URL is supported: a message
+delivered from a second tower always reads as `no-tower-line`, so a turn that
+heard the person through another tower is never an operator turn. No token is
+sent to the tower: if the tower ever requires one, every asked turn gets
+`tower-status` and is counted in `towerFailures`, so the outage shows in the
+counters rather than failing silently. A turn whose
+inbox output was cut short or reformatted has no readable seq and stays an
+agent turn. Credit is kept in memory, so after a restart a message shown again
+could be credited again. A turn the person typed at an agent's terminal is not
+seen by this rule at all.
+
 ### The voluntary path is how automation participates
 
 The "we want future agents to know why we did what we did" use case is real —

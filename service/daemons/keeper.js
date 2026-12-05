@@ -78,6 +78,13 @@ const defaults = {
   // false: Gobble writes nothing from an agent session, nor from a session a
   // configured roster could not answer for. true: such sessions ingest like any other.
   agentIngest: false,
+  // Shadow detection of operator turns (../operator-turn.js; logs only, off by
+  // default). towerUrl is the base URL of the message tower whose transcript
+  // says which lines are the operator's; lobbyChannel is its shared room;
+  // personalTerms are words that mark an operator message as personal.
+  // typedTurnCwdPatterns (case-insensitive cwd substrings) names the sessions
+  // for which the second shadow rule, "typed turn", is also logged.
+  operatorTurnShadow: { enabled: false, towerUrl: '', lobbyChannel: 'lobby', personalTerms: [], typedTurnCwdPatterns: [] },
 };
 
 const VALID_KINDS = new Set(['agent', 'human']);
@@ -462,6 +469,27 @@ const keeper = {
       logFn('keeper', 'info', `session ${String(sessionId).slice(0, 8)}: ingest not written (${reason}); further drops for this session are counted, not logged`);
     }
     return { write: false, why: reason };
+  },
+
+  /**
+   * Shadow detection of operator turns (../operator-turn.js). Null when the
+   * feature is off, or the session is neither an agent session nor in a
+   * directory of typedTurnCwdPatterns. Else: its config; agent (is it an agent
+   * session); the session's channel, the name a roster gave it (null when it
+   * is an agent by cwd only, or the roster entry had no name); and typedCwd
+   * (its ledger cwd contains one of typedTurnCwdPatterns). No side effects.
+   */
+  operatorTurnShadow(sessionId, cwd) {
+    const c = config.operatorTurnShadow;
+    if (!config.enabled || !c || c.enabled !== true) return null;
+    const e = ledger.get(sessionId);
+    const agent = keeper.isAgentSession(sessionId, cwd).agent;
+    const where = String(e?.cwd || '').toLowerCase();
+    const patterns = Array.isArray(c.typedTurnCwdPatterns) ? c.typedTurnCwdPatterns : [];
+    const typedCwd = !!where && patterns.some(p => typeof p === 'string' && p && where.includes(p.toLowerCase()));
+    if (!agent && !typedCwd) return null;
+    const label = e?.agentFlag;
+    return { config: c, agent, channel: label && label !== 'roster' && label !== 'agent' ? label : null, typedCwd };
   },
 
   /** True when an agent session is to be summarized like a person's (config agentInsights); false sends it through the held tier. */

@@ -15,6 +15,7 @@ import { gateRun } from '../downstream-gate.js';
 import { recordPursuitDay } from '../pursuit-day.js';
 import { HELD_NAMESPACE, durableKind, nodeTypeForKind, countHeld, heldUpdateName, packConnections } from '../held.js';
 import { tokenize } from './lexical.js';
+import { shadowOperatorTurn } from '../operator-turn.js';
 
 
 const SUMMARIZE_SYSTEM_PROMPT = `You are Undertow's turn summarizer. Review what happened and extract ONLY what matters for long-term memory.
@@ -1079,7 +1080,16 @@ async function handleRehydrate({ req_body, session, runCypher, log }) {
 async function summarizeForTurn(deps, keeper) {
   const sid = deps.req_body.session_id || 'default';
   const reason = keeper.turnHabituation(sid);
+  // Shadow only (operator-turn.js): logs whether this turn would have been an
+  // operator turn. Not awaited, never throws, and nothing here reads its answer.
+  const stopAt = Date.now();
+  const shadow = () => {
+    try {
+      shadowOperatorTurn({ shadow: keeper.operatorTurnShadow(sid, deps.req_body.cwd), sessionId: sid, transcriptPath: deps.req_body.transcript_path, stopAt, habituation: reason, agentId: deps.req_body.agent_id, log: deps.log }).catch(() => {});
+    } catch { /* shadow only: a failure here is not the turn's problem */ }
+  };
   if (reason === 'repeat') {
+    shadow();
     keeper.countFastPath(sid);
     deps.log('keeper', 'info', `habituated turn (repeat) - skipped (${String(sid).slice(0, 8)})`);
     return { skipped: true };
@@ -1096,6 +1106,7 @@ async function summarizeForTurn(deps, keeper) {
   // The session is not flagged, so the next turn asks again.
   const roster = await keeper.askRoster(sid);
   const who = keeper.sessionKind(sid, deps.req_body.cwd);
+  shadow();
   let agentSession = false;
   let holdUnknown = false;
   if (!keeper.agentInsightsEnabled()) {
