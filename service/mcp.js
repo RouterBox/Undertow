@@ -242,9 +242,11 @@ export function createUndertowMcpServer({ dispatch, version = '0.1.0', allowMuta
         "Reach for it only when you have knowledge worth remembering that didn't come through a normal " +
         'tool call Undertow would have seen (e.g. summarizing an external conversation). Undertow evaluates ' +
         'the input with a lightweight model and may skip it as noise; this call always returns immediately ' +
-        'and processes asynchronously.',
+        'and processes asynchronously. This is the intended way to write to memory on purpose, from any ' +
+        "session: pass your session_id (required; without it the call is refused with status 'refused'). " +
+        "status 'accepted' means the input was taken for evaluation, not that a neuron was written.",
       inputSchema: {
-        session_id: z.string().optional().describe('Identifier for the calling session/conversation.'),
+        session_id: z.string().optional().describe('Identifier for the calling session/conversation. Required for the write to be accepted.'),
         tool_name: z
           .string()
           .describe("Name of the 'tool' this knowledge is attributed to (used for noise filtering, e.g. 'Bash', 'Edit', or a custom label)."),

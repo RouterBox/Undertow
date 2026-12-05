@@ -553,6 +553,41 @@ const keeper = {
   },
 };
 
+/**
+ * Is this request a tool call (an MCP tool, called on purpose) rather than a
+ * hook firing? A tool call says so with via 'mcp' (the built-in /mcp endpoint
+ * marks every call), or by carrying caller_cwd, the folder a standalone MCP
+ * server reports with every call. In the body or the query string. A hook
+ * payload carries neither. Pure: reads the request only.
+ * Returns { tool, callerCwd } (callerCwd undefined when none was sent).
+ */
+export function toolCall(req) {
+  const via = req?.body?.via ?? req?.query?.via;
+  const callerCwd = [req?.body?.caller_cwd, req?.query?.caller_cwd].find(v => typeof v === 'string' && v);
+  return { tool: via === 'mcp' || !!callerCwd, callerCwd };
+}
+
+/**
+ * Deliberate or involuntary write? An ingest that is a tool call (toolCall) is
+ * deliberate: an agent chose to write. Nothing else makes it deliberate, not a
+ * tool_name and not a missing hook_event_name. A deliberate ingest must say
+ * whose it is: without a real session_id (a non-empty string other than
+ * 'default') it is refused, never filed under a shared default session.
+ * Pure: reads the request only, never the ledger.
+ * Returns { deliberate: false } for a hook call, otherwise
+ * { deliberate: true, accept, reason, sessionId, callerCwd }.
+ */
+export function ingestIntent(req) {
+  const { tool, callerCwd } = toolCall(req);
+  if (!tool) return { deliberate: false };
+  const raw = req?.body?.session_id;
+  const sessionId = typeof raw === 'string' ? raw.trim() : '';
+  if (!sessionId || sessionId === 'default') {
+    return { deliberate: true, accept: false, reason: 'a deliberate ingest needs the session_id of the calling session', sessionId: null, callerCwd };
+  }
+  return { deliberate: true, accept: true, reason: null, sessionId, callerCwd };
+}
+
 // Hook routes answer an off session with an empty result themselves.
 const OFF_GUARD_HOOK_ROUTES = ['/undertow/query', '/undertow/session-start', '/undertow/ingest', '/undertow/summarize', '/undertow/rehydrate'];
 
@@ -571,11 +606,10 @@ export function offPlaceGuard({ log = () => {}, now = Date.now } = {}) {
   const lastLogged = new Map(); // route -> time of the last refusal logged (one line a minute per route)
   return function guard(req, res, next) {
     // A tool call says so with via 'mcp', or by carrying caller_cwd: the folder
-    // the standalone MCP server reports. caller_cwd is read here and nowhere
-    // else, so sending it changes nothing for a session in an ordinary folder.
-    const via = req.body?.via ?? req.query?.via;
-    const callerCwd = [req.body?.caller_cwd, req.query?.caller_cwd].find(v => typeof v === 'string' && v);
-    if (OFF_GUARD_HOOK_ROUTES.includes(req.path) && via !== 'mcp' && !callerCwd) return next();
+    // the standalone MCP server reports (see toolCall). For a session in an
+    // ordinary folder, sending caller_cwd changes nothing here.
+    const { tool, callerCwd } = toolCall(req);
+    if (OFF_GUARD_HOOK_ROUTES.includes(req.path) && !tool) return next();
     const sessionId = [req.body?.session_id, req.query?.session_id].find(v => typeof v === 'string' && v);
     const byCwd = [req.body?.cwd, req.query?.cwd, callerCwd].some(v => typeof v === 'string' && keeper.cwdIsOff(v));
     const bySession = keeper.sessionIsOff(sessionId);
