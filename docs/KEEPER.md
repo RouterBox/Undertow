@@ -61,7 +61,7 @@ Every session gets a tier in a lightweight **session ledger** kept by the servic
 |---|---|---|---|---|
 | `conscious` | Human conversation | ✅ full | ✅ full | ✅ |
 | `observer` | Automation whose *outcome* should be remembered (nightly research cron) | ❌ | ✅ quarantined summarize-on-stop only | ✅ |
-| `drone` | Ordinary automation (scheduler ticks, worker agents, fan-out subagents) | ❌ | ❌ | ✅ read; write → quarantine |
+| `drone` | Ordinary automation (scheduler ticks, worker agents, fan-out subagents) | ❌ | ❌ | ✅ read; a deliberate `undertow_ingest` writes live (see "Deliberate and involuntary writes") |
 | `off` | Explicitly excluded | ❌ | ❌ | ❌ |
 
 **`off` excludes a place entirely, hooks and MCP tools alike.** A cwd rule with
@@ -76,8 +76,10 @@ declares it, the folder its session runs in. The built-in `/mcp` endpoint runs
 inside the service and cannot see that folder itself, so the client sends it in
 the `X-Undertow-Cwd` request header; a stdio MCP server started in the session's
 folder sends its own working directory as `caller_cwd` on every call: a field
-only this guard reads, so a session in an ordinary folder sees no difference
-(`cwd` itself feeds project scoring and the query cache). Refusals
+that only marks the request as a tool call (for this guard, and for a
+deliberate ingest, see "Deliberate and involuntary writes"), so a session in
+an ordinary folder sees no other difference (`cwd` itself feeds project
+scoring and the query cache). Refusals
 are logged at most once a minute per route, without the folder's path.
 
 **Limit.** The `cwd` is whatever the caller says it is. This stops a session in
@@ -304,9 +306,60 @@ costs nothing, and a wrongly kept one cannot be taken back. With no roster
 configured and no cwd match, Gobble behaves as before. `agentIngest: true`
 turns this off. The explicit ingest endpoints (`/undertow/external-ingest`,
 `/undertow/ingest-url`, `/undertow/ingest-file`) are deliberate calls and are
-not gated. `GET /undertow/keeper` counts `agentIngestsDropped` and
+not gated, and neither is a deliberate call of the `undertow_ingest` tool (next
+section). `GET /undertow/keeper` counts `agentIngestsDropped` and
 `unknownIngestsDropped`; the log has one line for the first ingest dropped
 from each session.
+
+**Deliberate and involuntary writes.** `POST /undertow/ingest` receives two
+kinds of write, and only one of them is gated.
+
+- **Involuntary:** the PostToolUse hook fires on every tool call, whether or
+  not anyone meant to remember anything. Everything above applies to it
+  unchanged: the tier gate, the habituated-turn skip, and no writes from an
+  agent session or from one a roster could not answer for. An idle agent's
+  ticks create nothing.
+- **Deliberate:** an agent calls the `undertow_ingest` MCP tool because it
+  decided something is worth remembering. That is accepted from **any**
+  session, an agent's, a candidate's or one the Keeper has never seen, and
+  written to the live graph (or to the namespace the client declares; it is
+  never forced into `quarantine`).
+
+An ingest is deliberate when it is a tool call, by the same test the off-place
+guard uses (`toolCall` in `keeper.js`): the request carries `via: "mcp"` (the
+built-in `/mcp` endpoint marks every call) or a non-empty `caller_cwd` (the
+folder a standalone MCP server reports). Nothing else makes it deliberate: not
+the tool name, and not a missing `hook_event_name`. A hook payload carries
+neither field. The decision is `ingestIntent` in `keeper.js`; the route is
+`service/ingest-route.js`.
+
+A deliberate ingest:
+
+- **must name its session.** Without a `session_id`, or with the literal
+  `default`, it is refused and written nowhere; the answer is
+  `{"status": "refused", "reason": "..."}` and one log line says why. Otherwise
+  the answer is `{"status": "accepted"}`, which means taken for evaluation,
+  not written: a hook call still gets `{}`.
+- **goes through the same Gobble** as a hook ingest: the noise filters, the
+  deployment's skip patterns, the model's judgement (which may skip thin
+  input) and the neuron quality standard all still apply.
+- **is not counted as activity.** It adds no tool-volume credit toward
+  promotion, notes no hook, and creates no ledger entry, so it cannot change
+  how the session's hook traffic is classified.
+- **is tagged with a project** like any other neuron: the project the session
+  is already known to work in, otherwise the folder the caller reported
+  (`caller_cwd`, or `cwd`), otherwise `general`.
+- **is still refused from an excluded place.** Tier `off` (a session or a
+  folder) is refused by `offPlaceGuard` before the route runs.
+- is logged once when accepted, with the first 8 characters of the session id
+  and the tool name, no content.
+
+The limit is the one stated above for every tool call: `via`, `caller_cwd` and
+`session_id` are whatever the caller sends over loopback HTTP. The rule
+separates a write an agent chose to make from one a hook made for it; it is not
+authentication. The built-in `/mcp` endpoint additionally offers
+`undertow_ingest` only when the service runs with
+`UNDERTOW_MCP_ALLOW_MUTATIONS` on.
 
 **What changes, at Stop (Dreamer):**
 
@@ -420,8 +473,10 @@ shape:
   context asks for it. Pull, not push; zero idle cost.
 - A workflow that produces something worth remembering submits it
   **deliberately**: the worker that closes a ticket writes its distilled
-  "what/why" artifact and calls `undertow_ingest` (→ quarantine → review). The
-  memory-worthy output of automation is a *curated artifact*, not a transcript.
+  "what/why" artifact and calls `undertow_ingest`. Such a deliberate write goes
+  to the live graph through Gobble's usual judgement (see "Deliberate and
+  involuntary writes"). The memory-worthy output of automation is a *curated
+  artifact*, not a transcript.
 
 This is the same insight as the ingestion plan: intelligence is ~3% of raw
 substrate. Don't ambient-ingest the 97%.

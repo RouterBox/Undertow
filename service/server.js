@@ -24,6 +24,7 @@ import { handleQuery, QUERY_SYSTEM_PROMPT } from './daemons/impulse.js';
 import { handleIngest, INGEST_SYSTEM_PROMPT, coerceNodeType } from './daemons/gobble.js';
 import { summarizeForTurn, handleSessionStart, handleRehydrate, SUMMARIZE_SYSTEM_PROMPT, SESSION_START_SYSTEM_PROMPT } from './daemons/dreamer.js';
 import keeper, { offPlaceGuard } from './daemons/keeper.js';
+import { createIngestRoute } from './ingest-route.js';
 import { sanitizeNamespace, livePredicate, nsPredicate, setReservedNamespaces, reservedNamespaceGuard } from './namespaces.js';
 import { embeddingCoverage } from './embedding-coverage.js';
 import { FEEDBACK_VERDICTS, applyVerdictToNeuron } from './daemons/curated.js';
@@ -283,54 +284,21 @@ app.post('/undertow/query', async (req, res) => {
   }
 });
 
-// POST /undertow/ingest — PostToolUse hook
-app.post('/undertow/ingest', async (req, res) => {
-  // Respond immediately, process async
-  res.json({});
-  if (!undertowEnabled) return;
-  // Keeper gate: only conscious sessions form live memories; observers write
-  // to quarantine; drones/candidates form nothing.
-  // Tool volume is Keeper's corroborating evidence of a live agentic session
-  // (and keeps long-lived sessions from expiring out of the ledger mid-flight).
-  keeper.recordToolEvent(req.body.session_id || 'default');
-  keeper.noteHook(req.body.session_id || 'default', req.body.hook_event_name);
-  const ingestTier = keeper.tierOf(req.body.session_id || 'default');
-  if (ingestTier !== 'conscious' && ingestTier !== 'observer') {
-    keeper.countFastPath(req.body.session_id || 'default');
-    log('keeper', 'info', `gated: ${ingestTier} session ${String(req.body.session_id || 'default').slice(0, 8)} — ingest dropped`);
-    return;
-  }
-  // A habituated (repeat) turn is a heartbeat: Gobble takes no turn. Plumbing
-  // turns still ingest (they often carry real work).
-  if (keeper.turnHabituation(req.body.session_id || 'default') === 'repeat') {
-    keeper.countFastPath(req.body.session_id || 'default');
-    log('keeper', 'info', `habituated turn (repeat) - skipped ingest (${String(req.body.session_id || 'default').slice(0, 8)})`);
-    return;
-  }
-  // Gobble writes nothing from an agent session, or from one a configured
-  // roster could not answer for (Keeper config agentIngest). The hook has
-  // already been answered above, so asking the roster delays nothing.
-  const ingest = await keeper.ingestDecision(req.body.session_id || 'default', req.body.cwd);
-  if (!ingest.write) return;
-  log('hook', 'info', 'PostToolUse');
-
-  try {
-    await handleIngest({
-      req_body: req.body,
-      runCypher,
-      callAnthropic,
-      embedNeuron,
-      getSession,
-      randomUUID,
-      log,
-      // Observer quarantine wins; otherwise a client-declared namespace scopes the write.
-      writeNamespace: ingestTier === 'observer' ? 'quarantine' : sanitizeNamespace(req.body.namespace),
-      skipCommandPatterns: getDaemonConfig('gobble').skipCommandPatterns
-    });
-  } catch (e) {
-    log('ingest', 'error', e.message);
-  }
-});
+// POST /undertow/ingest — PostToolUse hook (involuntary, Keeper-gated), or a
+// deliberate write from the undertow_ingest tool. The handler is in ingest-route.js.
+app.post('/undertow/ingest', createIngestRoute({
+  handleIngest,
+  isEnabled: () => undertowEnabled,
+  // Read-only: the project a session is known to work in, without creating session state.
+  sessionProject: (sessionId) => sessions.get(sessionId)?.currentProject || null,
+  runCypher,
+  callAnthropic,
+  embedNeuron,
+  getSession,
+  randomUUID,
+  log,
+  getDaemonConfig
+}));
 
 // POST /undertow/summarize — Stop hook
 app.post('/undertow/summarize', async (req, res) => {
