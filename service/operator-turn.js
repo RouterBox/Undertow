@@ -29,9 +29,13 @@
 //
 // Never logged: message or prompt text. The tower is only ever read (GET /transcript).
 
-import { readFile } from 'fs/promises';
+import { open } from 'fs/promises';
 
 const TIMEOUT_MS = 1500;
+// How much of the end of a transcript is read, in steps: a turn nearly always
+// starts within the first; a long-lived session's transcript can be far larger
+// than the last, and decoding all of it would hold up every other request.
+const TAIL_STEPS = [2 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024];
 const MAX_ENTRIES = 20000;  // transcript lines read back from the end looking for the turn's start
 const MAX_ITEMS = 50;       // delivered messages judged per turn
 const MAX_CREDITED = 5000;  // messages remembered as already credited
@@ -133,6 +137,26 @@ export function turnDeliveries(raw, channel, stopAt = null) {
     }
   }
   return null;
+}
+
+/**
+ * The last `bytes` of a file as text, from the first whole line in them.
+ * { raw, whole }: whole is true when that is the entire file.
+ */
+export async function readTail(path, bytes) {
+  const fh = await open(path, 'r');
+  try {
+    const { size } = await fh.stat();
+    const len = Math.min(size, bytes);
+    const buf = Buffer.alloc(len);
+    await fh.read(buf, 0, len, size - len);
+    const text = buf.toString('utf8');
+    if (len === size) return { raw: text, whole: true };
+    const cut = text.indexOf('\n');
+    return { raw: cut === -1 ? '' : text.slice(cut + 1), whole: false };
+  } finally {
+    await fh.close();
+  }
 }
 
 /**
@@ -249,7 +273,7 @@ export function typedTurn(habituation, agentId) {
  * that carries a typed-turn decision; the rest are counted under noDelivery.
  * Never throws.
  */
-export async function shadowOperatorTurn({ shadow, sessionId, transcriptPath, stopAt = null, habituation = null, agentId = null, log = () => {}, fetchImpl, timeoutMs, readFileImpl = readFile }) {
+export async function shadowOperatorTurn({ shadow, sessionId, transcriptPath, stopAt = null, habituation = null, agentId = null, log = () => {}, fetchImpl, timeoutMs, readFileImpl = readTail, tailSteps = TAIL_STEPS }) {
   if (!shadow) return null;
   let record;
   try {
@@ -260,7 +284,14 @@ export async function shadowOperatorTurn({ shadow, sessionId, transcriptPath, st
     else if (!transcriptPath) record = { decision: 'agent', reason: 'no-transcript', items: [] };
     else {
       let raw = null;
-      try { raw = await readFileImpl(transcriptPath, 'utf8'); } catch { /* unreadable */ }
+      try {
+        // Read back from the end, further only while the turn's start is not in what was read.
+        for (const bytes of tailSteps) {
+          const got = await readFileImpl(transcriptPath, bytes);
+          raw = typeof got === 'string' ? got : got.raw;
+          if (typeof got === 'string' || got.whole || turnDeliveries(raw, shadow.channel, stopAt)) break;
+        }
+      } catch { raw = null; /* unreadable */ }
       record = raw === null
         ? { decision: 'agent', reason: 'no-transcript', items: [] }
         : await judgeTurn({ raw, channel: shadow.channel, stopAt, config: { ...shadow.config, towerUrl }, ...(fetchImpl ? { fetchImpl } : {}), ...(timeoutMs ? { timeoutMs } : {}) });
