@@ -30,6 +30,7 @@ import { FEEDBACK_VERDICTS, applyVerdictToNeuron } from './daemons/curated.js';
 import { supersedeNeuron } from './supersede.js';
 import { recordPursuitDay, pursuitWindow, windowStart, ensurePursuitDayConstraint } from './pursuit-day.js';
 import { HELD_NAMESPACE, isHeld, releaseHeld, canRelease, listHeld, countHeld, heldCounters, countHeldNeurons } from './held.js';
+import { operatorShadowCounters } from './operator-turn.js';
 import { rewardChase } from './chase.js';
 import { importVault, reverseTapestry } from './vault.js';
 import vaultwatch from './daemons/vaultwatch.js';
@@ -1317,7 +1318,7 @@ app.post('/undertow/wiki-sync', async (req, res) => {
 
 // GET /undertow/keeper — Keeper ledger snapshot (sessions by tier, fast-path stats)
 app.get('/undertow/keeper', (req, res) => {
-  res.json({ ...keeper.snapshot(), held: heldCounters() });
+  res.json({ ...keeper.snapshot(), held: heldCounters(), operatorTurnShadow: operatorShadowCounters() });
 });
 
 // GET /undertow/held — what is held (insights written from agent sessions, and

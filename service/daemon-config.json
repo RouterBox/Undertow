@@ -51,7 +51,13 @@
       "agentRosterKinds": ["spawned"],
       "agentCwdPatterns": [],
       "agentInsights": false,
-      "agentIngest": false
+      "agentIngest": false,
+      "operatorTurnShadow": {
+        "enabled": false,
+        "towerUrl": "",
+        "lobbyChannel": "lobby",
+        "personalTerms": []
+      }
     },
     "tapestry": {
       "enabled": true,

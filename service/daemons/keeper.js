@@ -78,6 +78,11 @@ const defaults = {
   // false: Gobble writes nothing from an agent session, nor from a session a
   // configured roster could not answer for. true: such sessions ingest like any other.
   agentIngest: false,
+  // Shadow detection of operator turns (../operator-turn.js; logs only, off by
+  // default). towerUrl is the base URL of the message tower whose transcript
+  // says which lines are the operator's; lobbyChannel is its shared room;
+  // personalTerms are words that mark an operator message as personal.
+  operatorTurnShadow: { enabled: false, towerUrl: '', lobbyChannel: 'lobby', personalTerms: [] },
 };
 
 const VALID_KINDS = new Set(['agent', 'human']);
@@ -462,6 +467,20 @@ const keeper = {
       logFn('keeper', 'info', `session ${String(sessionId).slice(0, 8)}: ingest not written (${reason}); further drops for this session are counted, not logged`);
     }
     return { write: false, why: reason };
+  },
+
+  /**
+   * Shadow detection of operator turns (../operator-turn.js). Null when the
+   * feature is off or the session is not an agent session; else its config and
+   * the session's channel: the name a roster gave it (null when it is an agent
+   * by cwd only, or the roster entry had no name). No side effects.
+   */
+  operatorTurnShadow(sessionId, cwd) {
+    const c = config.operatorTurnShadow;
+    if (!config.enabled || !c || c.enabled !== true) return null;
+    if (!keeper.isAgentSession(sessionId, cwd).agent) return null;
+    const label = ledger.get(sessionId)?.agentFlag;
+    return { config: c, channel: label && label !== 'roster' && label !== 'agent' ? label : null };
   },
 
   /** True when an agent session is to be summarized like a person's (config agentInsights); false sends it through the held tier. */
