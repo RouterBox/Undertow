@@ -523,7 +523,11 @@ never logged. Reasons: `own-channel`, `lobby-named` (operator);
 `lobby-unaddressed`; `no-delivery`, `no-tower-line`, `seq-collision`,
 `not-operator`, `already-credited`, `no-channel`, `no-transcript`,
 `no-turn-start`, `no-tower-url`, `tower-timeout`, `tower-unreachable`,
-`tower-status`, `tower-junk`, `shadow-error` (agent). `GET /undertow/keeper`
+`tower-status`, `tower-junk`, `shadow-error` (agent). A session's channel is the
+name its roster entry gave it. For a session that is an agent by directory only,
+the name is taken from a roster entry of any kind with the same session id; a
+name never makes a session an agent session. With no name the reason is
+`no-channel`. `GET /undertow/keeper`
 carries the counters since the last restart under `operatorTurnShadow`:
 `turns` (every Stop judged) = `operator` + `lobbyUnaddressed` + `agent` (+ the
 typed-only turns of sessions that are not agent sessions); `noDelivery` (turns
