@@ -8,7 +8,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { readTurnText, buildTranscriptExcerpt, restatementParagraphs } from '../daemons/dreamer.js';
-import { readTail } from '../operator-turn.js';
+import { readTail } from '../transcript-tail.js';
 
 const line = (o) => JSON.stringify(o);
 const user = (text, origin = 'human') => line({ type: 'user', turnOrigin: origin, message: { role: 'user', content: text } });
@@ -63,4 +63,11 @@ test('readTurnText: when no step holds the prompt, the largest tail is returned 
 
 test('readTurnText: an unreadable file throws, so the caller marks the transcript unavailable', async () => {
   await assert.rejects(readTurnText(join(tmpdir(), 'undertow-no-such-dir', 'none.jsonl')));
+});
+
+test('readTail: a tail that starts mid-line drops the broken first line and says it is not the whole file', async () => {
+  const part = await readTail(PATH, 500);
+  assert.equal(part.whole, false);
+  for (const l of part.raw.split('\n').filter(Boolean)) JSON.parse(l);
+  assert.equal((await readTail(PATH, 10 * 1024 * 1024)).whole, true);
 });
