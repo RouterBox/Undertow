@@ -1,4 +1,4 @@
-// Agent sessions: a launcher's roster (or a cwd pattern) says a session is an
+// Agent sessions: an agent roster (or a cwd pattern) says a session is an
 // agent, and what Dreamer writes from it goes through the held tier unless agentInsights is on.
 // Stubs only: no Neo4j, no Anthropic, no network (fetch is stubbed).
 
@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { lookupAgent, resetRosterCache } from '../agent-roster.js';
+import { canRelease } from '../held.js';
 import keeper from '../daemons/keeper.js';
 import { handleSummarize, summarizeForTurn } from '../daemons/dreamer.js';
 
@@ -28,11 +29,11 @@ const SESS_A = `sess-a-${RUN}`;
 const DREAMER_SID = `ag-dreamer-${RUN}`;
 
 const ROSTER = {
-  contexts: [
-    { name: 'worker-a', sessionId: SESS_A, cwd: 'C:/x', kind: 'spawned' },
-    { name: 'by-hand', sessionId: 'sess-manual', kind: 'manual' },
-    { name: 'no-session', kind: 'spawned' },
-    { name: 'room', room: true },
+  sessions: [
+    { name: 'worker-a', session_id: SESS_A, kind: 'agent' },
+    { name: 'by-hand', session_id: 'sess-manual', kind: 'manual' },
+    { name: 'no-id', kind: 'agent' },
+    { name: 'no-id-no-kind' },
   ],
 };
 
@@ -63,16 +64,171 @@ test('roster: no roster configured, or a roster that did not answer, is unknown'
   assert.deepEqual(await lookupAgent(SESS_A, { urls: ['http://r1/'], fetchImpl: http500 }), { status: 'unknown' });
 });
 
-test('roster: an entry with a kind counts only for an accepted kind; one without a kind counts', async () => {
+test('roster: every entry is an agent session unless kinds are configured; then an entry with another kind is ignored', async () => {
   resetRosterCache();
-  const { fetchImpl } = fakeFetch({ 'http://r1/': ROSTER, 'http://bare/': [{ session_id: 'sess-bare' }], 'http://s/': { sessions: [{ sessionId: 'sess-s', name: 's' }] } });
-  assert.equal((await lookupAgent('sess-manual', { urls: ['http://r1/'], fetchImpl })).status, 'not-listed');
+  const { fetchImpl } = fakeFetch({ 'http://r1/': ROSTER, 'http://bare/': [{ session_id: 'sess-bare' }] });
+  // No kinds configured (the default): kind is not looked at.
+  assert.equal((await lookupAgent('sess-manual', { urls: ['http://r1/'], fetchImpl })).status, 'agent');
+  // Kinds configured: only those kinds count, and an entry with no kind always counts.
   resetRosterCache();
-  assert.equal((await lookupAgent('sess-manual', { urls: ['http://r1/'], kinds: ['spawned', 'manual'], fetchImpl })).status, 'agent');
+  assert.equal((await lookupAgent('sess-manual', { urls: ['http://r1/'], kinds: ['agent'], fetchImpl })).status, 'not-listed');
+  assert.equal((await lookupAgent(SESS_A, { urls: ['http://r1/'], kinds: ['agent'], fetchImpl })).status, 'agent');
   resetRosterCache();
-  assert.deepEqual(await lookupAgent('sess-bare', { urls: ['http://bare/'], fetchImpl }), { status: 'agent', label: 'roster' });
+  assert.equal((await lookupAgent('sess-manual', { urls: ['http://r1/'], kinds: ['agent', 'manual'], fetchImpl })).status, 'agent');
+  // The response may be a bare array; an entry with no name is labelled 'roster'.
   resetRosterCache();
-  assert.deepEqual(await lookupAgent('sess-s', { urls: ['http://s/'], fetchImpl }), { status: 'agent', label: 's' });
+  assert.deepEqual(await lookupAgent('sess-bare', { urls: ['http://bare/'], kinds: ['agent'], fetchImpl }), { status: 'agent', label: 'roster' });
+});
+
+test('roster: the older response shape (list under `contexts`, id as `sessionId`) is still read', async () => {
+  resetRosterCache();
+  const { fetchImpl } = fakeFetch({ 'http://old/': { contexts: [{ sessionId: 'sess-old', name: 'o' }] }, 'http://mixed/': { sessions: [{ sessionId: 'sess-mixed' }] } });
+  assert.deepEqual(await lookupAgent('sess-old', { urls: ['http://old/'], fetchImpl }), { status: 'agent', label: 'o' });
+  resetRosterCache();
+  assert.deepEqual(await lookupAgent('sess-mixed', { urls: ['http://mixed/'], fetchImpl }), { status: 'agent', label: 'roster' });
+});
+
+test('roster config: a value that was set but holds no usable URL is not "no roster": one startup warning, shown in the snapshot, and nothing is released until it is fixed', async () => {
+  const cases = [
+    ['a mistyped scheme', ['htp://r1/list']],
+    ['a single string', 'http://r1/'],
+    ['a list with one empty string', ['']],
+    ['a list of non-URLs', ['not a url', 'ftp://host/x', 42, null]],
+    ['an object', { url: 'http://r1/' }],
+  ];
+  for (const [what, value] of cases) {
+    resetRosterCache();
+    const logs = [];
+    keeper.init({ daemonConfig: { agentRosters: value }, log: (endpoint, level, message) => logs.push({ level, message }) });
+    const warns = logs.filter(l => l.level === 'warn');
+    assert.equal(warns.length, 1, `${what}: one warning`);
+    assert.match(warns[0].message, /keeper\.agentRosters is malformed/, what);
+    assert.match(warns[0].message, /no agent roster can be asked, so no held neuron is released/, what);
+    assert.doesNotMatch(warns[0].message, /r1|ftp/, 'the value is not echoed');
+    assert.deepEqual(keeper.snapshot().config.agentRosters, [], what);
+    assert.equal(keeper.snapshot().agentRoster, 'invalid', what);
+    // Nothing can be asked. What the session writes follows agentRosterUnreachable
+    // (default: written as usual), but nothing confirms it as a person's:
+    // no release, no declaration of human.
+    const down = fakeFetch({});
+    const sid = `ag-malformed-${RUN}-${cases.findIndex(c => c[0] === what)}`;
+    keeper.recordPrompt(sid, '/work/app', 'conscious', `a prompt ${sid}`);
+    keeper.noteHook(sid, 'UserPromptSubmit');
+    assert.equal(await keeper.askRoster(sid, down.fetchImpl, { strict: true }), 'invalid', what);
+    assert.deepEqual(await keeper.ingestDecision(sid, '/work/app', down.fetchImpl), { write: true, why: 'not an agent session' }, what);
+    const release = await canRelease(keeper, sid, { fetchImpl: down.fetchImpl });
+    assert.equal(release.ok, false, `${what}: release refused`);
+    assert.match(release.reason, /keeper\.agentRosters is set but holds no usable URL/, what);
+    const declared = await keeper.declareHuman(sid, down.fetchImpl, '/work/app');
+    assert.equal(declared.ok, false, `${what}: not declared human`);
+    assert.match(declared.reason, /fix the setting/, what);
+    assert.equal(down.hits.length, 0, `${what}: no request is made`);
+  }
+  // With 'hold' the same setting holds what such a session offers.
+  keeper.init({ daemonConfig: { agentRosters: ['htp://r1/list'], agentRosterUnreachable: 'hold' } });
+  assert.equal(await keeper.askRoster(`ag-malformed-hold-${RUN}`), 'unknown');
+  // Absent or empty is "feature off": nothing asked, release and declaration work.
+  for (const value of [undefined, null, []]) {
+    keeper.init({ daemonConfig: { agentRosters: value } });
+    assert.equal(keeper.snapshot().agentRoster, 'off');
+    const sid = `ag-noroster-${RUN}-${String(value)}`;
+    keeper.recordPrompt(sid, '/work/app', 'conscious', `a prompt ${sid}`);
+    keeper.noteHook(sid, 'UserPromptSubmit');
+    assert.equal(await keeper.askRoster(sid, undefined, { strict: true }), 'none');
+    assert.deepEqual(await canRelease(keeper, sid), { ok: true, reason: null });
+  }
+  // A list with some valid entries keeps those, and says so.
+  const logs = [];
+  keeper.init({ daemonConfig: { agentRosters: ['http://r1/', '', ' https://r2/list '] }, log: (endpoint, level, message) => logs.push({ level, message }) });
+  assert.deepEqual(keeper.snapshot().config.agentRosters, ['http://r1/', 'https://r2/list']);
+  assert.match(logs.find(l => l.level === 'warn').message, /only its 2 valid URL\(s\) are asked/);
+  assert.equal(keeper.snapshot().agentRoster, 'configured');
+  // A well-formed value warns about nothing.
+  const quiet = [];
+  keeper.init({ daemonConfig: { agentRosters: ['http://r1/'] }, log: (endpoint, level, message) => quiet.push({ level, message }) });
+  assert.equal(quiet.filter(l => l.level === 'warn').length, 0);
+  keeper.init({ daemonConfig: {} });
+});
+
+test("sessions taken for a person's while a roster did not answer are listed in the snapshot, newest 100", async () => {
+  const listed = () => keeper.snapshot().rosterUnansweredSessions;
+  const before = listed().length;
+  const down = fakeFetch({ 'http://r1/': null });
+  const up = fakeFetch({ 'http://r1/': ROSTER });
+  // The roster answers: nothing is listed.
+  resetRosterCache();
+  keeper.init({ daemonConfig: { agentRosters: ['http://r1/'] } });
+  await keeper.ingestDecision(`ag-answered-${RUN}`, '/work/app', up.fetchImpl);
+  assert.equal(listed().length, before);
+  // It does not answer, default 'live': the session writes and is listed, once, with a count.
+  resetRosterCache();
+  const sid = `ag-unanswered-${RUN}`;
+  assert.equal((await keeper.ingestDecision(sid, '/work/app', down.fetchImpl)).write, true);
+  assert.equal((await keeper.ingestDecision(sid, '/work/app', down.fetchImpl)).write, true);
+  const mine = listed().filter(s => s.session_id === sid);
+  assert.equal(mine.length, 1);
+  assert.equal(mine[0].count, 2);
+  assert.ok(mine[0].first <= mine[0].last);
+  // A release attempt (strict) writes nothing live and is not listed; nor is anything under 'hold'.
+  await keeper.askRoster(`ag-strict-${RUN}`, down.fetchImpl, { strict: true });
+  keeper.init({ daemonConfig: { agentRosters: ['http://r1/'], agentRosterUnreachable: 'hold' } });
+  assert.equal((await keeper.ingestDecision(`ag-held-${RUN}`, '/work/app', down.fetchImpl)).write, false);
+  assert.deepEqual(listed().filter(s => s.session_id !== sid).length, before);
+  // Bounded: the oldest entries go first.
+  keeper.init({ daemonConfig: { agentRosters: ['http://r1/'] } });
+  for (let i = 0; i < 105; i++) await keeper.askRoster(`ag-many-${RUN}-${i}`, down.fetchImpl);
+  assert.equal(listed().length, 100);
+  assert.equal(listed().some(s => s.session_id === sid), false, 'the oldest was dropped');
+  assert.equal(listed().at(-1).session_id, `ag-many-${RUN}-104`);
+  resetRosterCache();
+  keeper.init({ daemonConfig: {} });
+});
+
+test('keeper config: other list-valued keys that are not lists are ignored, not treated as rules that match everything', () => {
+  const logs = [];
+  keeper.init({ daemonConfig: { agentCwdPatterns: 'agents', agentRosterKinds: 'agent', agentRosterUnreachable: 'maybe' }, log: (endpoint, level, message) => logs.push({ level, message }) });
+  // A string used to be walked character by character, so any cwd containing an 'a' was an agent's.
+  assert.equal(keeper.isAgentSession(`ag-strpattern-${RUN}`, 'C:/work/a-plain-app').agent, false);
+  const c = keeper.snapshot().config;
+  assert.deepEqual([c.agentCwdPatterns, c.agentRosterKinds, c.agentRosterUnreachable], [[], [], 'live']);
+  assert.equal(logs.filter(l => l.level === 'warn').length, 3);
+  keeper.init({ daemonConfig: {} });
+});
+
+test('nothing configured: every session is a person\'s, everything writes live, and no request leaves the service', async () => {
+  resetRosterCache();
+  keeper.init({ daemonConfig: {} });
+  const realFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (...a) => { requests.push(a); throw new Error('no request expected'); };
+  try {
+    const sid = `ag-default-${RUN}`;
+    keeper.recordPrompt(sid, 'C:/work/app', 'conscious', 'a prompt');
+    keeper.noteHook(sid, 'UserPromptSubmit');
+    assert.equal(await keeper.askRoster(sid), 'none');
+    assert.deepEqual(keeper.sessionKind(sid, 'C:/work/app'), { kind: 'human', why: 'default' });
+    assert.deepEqual(await keeper.resolveAgent(sid, 'C:/work/app'), { agent: false, why: 'not flagged' });
+    assert.deepEqual(await keeper.ingestDecision(sid, 'C:/work/app'), { write: true, why: 'not an agent session' });
+    assert.deepEqual(await keeper.declareHuman(sid, undefined, 'C:/work/app'), { ok: true, reason: null });
+    // Stop: the ordinary prompt, and what it writes goes to the live graph.
+    const created = [];
+    const prompts = [];
+    await summarizeForTurn({
+      req_body: { session_id: sid, cwd: 'C:/work/app', stop_reason: 'end_turn' },
+      session: { activeTopics: [], pendingFlashes: [], currentProject: null },
+      runCypher: async (q, p) => { if (/CREATE \(n:Neuron/.test(q)) created.push(p); return []; },
+      callAnthropic: async (model, system) => { prompts.push(system); return { response: { content: [{ text: JSON.stringify({ insights: [{ name: 'Oven runs hot', node_type: 'fact', flash_summary: 'The oven runs 10 degrees hot', body: 'Measured twice with a probe. Set it lower.' }], updates: [], flash_outcomes: [], train_of_thought: [] }) }] } }; },
+      embedNeuron: async () => {}, randomUUID: () => 'u-1',
+      isDaemonEnabled: () => false, getDaemonConfig: () => ({}),
+      wonder: {}, spider: {}, janitor: {}, prowler: {}, log: () => {}
+    }, keeper);
+    assert.equal(prompts.length, 1);
+    assert.ok(created.length >= 1, 'the insight was written');
+    assert.ok(created.every(p => p.ns === null), 'to the live graph, not the held tier');
+    assert.equal(requests.length, 0, 'no outbound request');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('roster: the answer is cached for 60 seconds', async () => {
@@ -123,6 +279,20 @@ test('keeper: a cwd pattern marks an agent that is on no roster; neither means n
   keeper.recordPrompt(`ag-busy-${RUN}`, 'C:/work/other', 'conscious', `one long task ${RUN}`);
   for (let i = 0; i < 200; i++) keeper.recordToolEvent(`ag-busy-${RUN}`);
   assert.equal(keeper.isAgentSession(`ag-busy-${RUN}`, 'C:/work/other').agent, false);
+});
+
+test('keeper: folder patterns match whichever way the path separators are written, with or without a trailing one', () => {
+  const cwds = ['C:\\work\\agent-runs\\bot1', 'C:/work/agent-runs/bot1', '/work/agent-runs/bot1/', 'C:\\work\\Agent-Runs\\bot1\\repo'];
+  for (const pattern of ['agent-runs/bot1', 'agent-runs\\bot1', 'agent-runs/bot1/', 'agent-runs\\bot1\\']) {
+    initKeeper({ agentCwdPatterns: [pattern], cwdRules: [{ pattern, tier: 'off' }] });
+    cwds.forEach((cwd, i) => {
+      assert.equal(keeper.isAgentSession(`ag-sep-${RUN}-${pattern.length}-${i}`, cwd).agent, true, `${pattern} matches ${cwd}`);
+      assert.equal(keeper.cwdIsOff(cwd), true, `cwd rule ${pattern} matches ${cwd}`);
+    });
+    assert.equal(keeper.isAgentSession(`ag-sep-no-${RUN}`, 'C:\\work\\agent-runs\\bot2').agent, false);
+    assert.equal(keeper.cwdIsOff('C:/work/other'), false);
+  }
+  initKeeper({});
 });
 
 // --- Dreamer ---

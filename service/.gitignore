@@ -8,3 +8,4 @@ logs/
 *.log
 keeper-ledger.json
 vault-ledger.json
+daemon-config.json
