@@ -527,8 +527,11 @@ test('a match on an agent folder is remembered: ordinary folder first, agent fol
   assert.ok(keeper.snapshot().sessions.every(s => s.cwd === null || typeof s.cwd === 'string'));
   hookSession(odd, '/srv/RobotYard/app');
   assert.equal((await canRelease(keeper, odd)).ok, false);
-  // Removing the pattern takes such a session out again.
+  // Removing the pattern takes such a session out again. (setKind writes the
+  // ledger, so the entry and its remembered match survive the re-init.)
+  keeper.setKind(sid, null);
   keeper.init({ daemonConfig: {} });
+  assert.equal(keeper.knows(sid) && keeper.fromHooks(sid), true);
   try {
     assert.deepEqual(await canRelease(keeper, sid), { ok: true, reason: null });
   } finally {
