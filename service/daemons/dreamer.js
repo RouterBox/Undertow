@@ -140,7 +140,8 @@ const EXCERPT_START_SHARE = 0.25;
 // per assistant text block ({ text }) or tool call ({ tool }), injected flash
 // blocks stripped, and origin is the turnOrigin Claude Code stamps on that
 // prompt line ('human', 'scheduled', 'task_notification', ...; null when absent),
-// and at is the time on that line in epoch milliseconds (null when it has none).
+// at is when the turn began, in epoch milliseconds (null when unknown), and
+// atExact says whether at is the time of that same prompt line (see below).
 // Returns null when the text is not JSONL or holds no messages.
 //
 // What starts a turn: a user line with text that is not harness text. Harness
@@ -148,11 +149,21 @@ const EXCERPT_START_SHARE = 0.25;
 // scheduled wakeup's prompt is isMeta too, but it carries a turnOrigin, and it
 // starts a turn like any other prompt: skipping it left the replies of every
 // turn since the last typed prompt in the current one.
+//
+// When the turn began (at) is a narrower question, because some user lines land
+// in the middle of a turn: a task notification, the output of a local command,
+// the mark left by an interrupt. Each resets the prompt and reply here as it
+// always has, but it may not be where the turn began, so at stays at the last
+// line that certainly was a prompt (MID_TURN_LINE says which lines are not)
+// and atExact is false.
+const MID_TURN_LINE = /^(?:\[Request interrupted|<local-command-stdout>|<local-command-stderr>)/;
+
 function parseTurn(raw) {
   let prompt = null;
   let reply = [];
   let origin = null;
   let at = null;
+  let atExact = false;
   for (const line of String(raw || '').split('\n')) {
     if (!line.trim()) continue;
     let entry;
@@ -169,8 +180,11 @@ function parseTurn(raw) {
       const text = stripUndertowInjections(blocks.filter(b => b?.type === 'text').map(b => b.text || '').join('\n')).trim();
       if (text) {
         prompt = text; reply = []; origin = hasOrigin ? entry.turnOrigin : null;
-        const ms = Date.parse(entry.timestamp);
-        at = Number.isFinite(ms) ? ms : null;
+        atExact = hasOrigin ? entry.turnOrigin !== 'task_notification' : !MID_TURN_LINE.test(text);
+        if (atExact) {
+          const ms = Date.parse(entry.timestamp);
+          at = Number.isFinite(ms) ? ms : null;
+        }
       }
       continue;
     }
@@ -185,14 +199,14 @@ function parseTurn(raw) {
     }
   }
   if (prompt === null && reply.length === 0) return null;
-  return { prompt, reply, origin, at };
+  return { prompt, reply, origin, at, atExact };
 }
 
-// When the current turn's prompt was written, in epoch milliseconds; null when
-// the transcript does not say.
+// When the current turn began: { at, exact } as parseTurn gives them; at is
+// null when the transcript does not say.
 function turnStartedAt(raw) {
   const turn = parseTurn(raw);
-  return turn && turn.prompt !== null ? turn.at : null;
+  return turn && turn.prompt !== null ? { at: turn.at, exact: turn.atExact } : { at: null, exact: false };
 }
 
 // The end of a transcript, far enough back to hold the current turn: read in
@@ -542,6 +556,7 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   let transcript = '';
   let paragraphs = [];
   let startedAt = null;
+  let startExact = false;
   // Identity of this turn for the connection-failure retry (summarize-retry.js):
   // the session and the excerpt. Null when no transcript was read, since two
   // such turns cannot be told apart.
@@ -551,7 +566,7 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
       const raw = await readTurnText(transcript_path);
       transcript = buildTranscriptExcerpt(raw) ?? stripUndertowInjections(raw).slice(-2000);
       paragraphs = restatementParagraphs(raw);
-      startedAt = turnStartedAt(raw);
+      ({ at: startedAt, exact: startExact } = turnStartedAt(raw));
       turnKey = createHash('sha1').update(`${session_id}\n${transcript}`).digest('hex');
     } catch {
       transcript = '[transcript unavailable]';
@@ -581,13 +596,20 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   // When the transcript gives no prompt time (no transcript, or not JSONL), the
   // turn cannot be told apart: every open entry of the last 10 minutes is judged,
   // as before.
+  // When the last prompt-like line may have landed in the middle of the turn (a
+  // task notification, local command output, an interrupt mark), the time used
+  // is that of the last certain prompt before it, so the turn's own entry is
+  // not mistaken for a left-over one. That prompt may be the start of an
+  // earlier turn, so the 10-minute limit applies as well; an entry that fails
+  // only that limit is left open, as before.
   const open = session.pendingFlashes.filter(f => !f.judged && !f.judging);
   let evaluated;
   if (startedAt === null) {
     evaluated = open.filter(f => Date.now() - f.turn < UNDATED_TURN_WINDOW_MS);
   } else {
-    evaluated = open.filter(f => f.turn >= startedAt - TURN_START_SLACK_MS);
-    const leftOver = open.filter(f => !evaluated.includes(f));
+    const sinceStart = open.filter(f => f.turn >= startedAt - TURN_START_SLACK_MS);
+    evaluated = startExact ? sinceStart : sinceStart.filter(f => Date.now() - f.turn < UNDATED_TURN_WINDOW_MS);
+    const leftOver = open.filter(f => !sinceStart.includes(f));
     for (const entry of leftOver) entry.judged = true;
     if (leftOver.length) {
       log('summarize', 'info', `${leftOver.length} flash entr${leftOver.length === 1 ? 'y' : 'ies'} left over from an earlier turn: closed with no verdict`);

@@ -101,3 +101,58 @@ test('a transcript with no prompt time: every open entry of the last 10 minutes 
   assert.deepEqual(h.writes.sort(), ['Descaling', 'Kettle rest']);
   assert.equal(old.judged, undefined, 'outside the window: left as it was');
 });
+
+// Some user lines land in the middle of a turn. They must not move the start of
+// the turn past the turn's own flash entry.
+function transcriptWithMidTurnLine(promptAt, midLine) {
+  const dir = mkdtempSync(join(tmpdir(), 'undertow-mid-turn-'));
+  const path = join(dir, 't.jsonl');
+  const iso = (ms) => new Date(ms).toISOString();
+  writeFileSync(path, [
+    { type: 'user', turnOrigin: 'human', timestamp: iso(promptAt), message: { role: 'user', content: 'How long should the kettle rest?' } },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Checking the notes.' }] } },
+    { type: 'user', timestamp: iso(promptAt + MIN), ...midLine },
+    { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Two minutes off the boil.' }] } }
+  ].map(l => JSON.stringify(l)).join('\n'));
+  return path;
+}
+
+const MID_TURN_LINES = {
+  'a task notification': { turnOrigin: 'task_notification', message: { role: 'user', content: '<task-notification>background job done</task-notification>' } },
+  'local command output': { message: { role: 'user', content: '<local-command-stdout>ok</local-command-stdout>' } },
+  'an interrupt mark': { message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } }
+};
+
+for (const [what, midLine] of Object.entries(MID_TURN_LINES)) {
+  test(`${what} in the middle of a turn does not make the turn's own entry a left-over one`, async () => {
+    const promptAt = Date.now() - 3 * MIN;
+    const leftOver = entryFor('Descaling', 'descaling flash from an earlier turn', promptAt - 2 * MIN);
+    const own = entryFor('Kettle rest', 'kettle rest flash from this turn', promptAt + 1500);
+    const h = harness({ transcript: transcriptWithMidTurnLine(promptAt, midLine), entries: [leftOver, own] });
+    await handleSummarize(h.deps);
+    assert.deepEqual(h.writes, ['Kettle rest'], 'the entry injected with the prompt is judged');
+    assert.equal(own.judged, true);
+    assert.equal(leftOver.judged, true, 'an entry from before the prompt is still closed with no verdict');
+  });
+}
+
+test('after a mid-turn line the 10-minute limit applies again: an older entry is left open, not judged and not closed', async () => {
+  const promptAt = Date.now() - 30 * MIN;
+  const old = entryFor('Kettle rest', 'kettle rest flash', promptAt + 1500);
+  const h = harness({ transcript: transcriptWithMidTurnLine(promptAt, MID_TURN_LINES['a task notification']), entries: [old] });
+  await handleSummarize(h.deps);
+  assert.deepEqual(h.writes, []);
+  assert.equal(old.judged, undefined);
+});
+
+test('a scheduled prompt is a certain turn start: an entry from before it is left over', async () => {
+  const promptAt = Date.now() - 3 * MIN;
+  const before = entryFor('Descaling', 'descaling flash', promptAt + 1500);
+  const h = harness({
+    transcript: transcriptWithMidTurnLine(promptAt, { isMeta: true, turnOrigin: 'scheduled', message: { role: 'user', content: 'Scheduled check.' } }),
+    entries: [before]
+  });
+  await handleSummarize(h.deps);
+  assert.deepEqual(h.writes, []);
+  assert.equal(before.judged, true);
+});
