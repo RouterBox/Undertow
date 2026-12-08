@@ -3,13 +3,14 @@
  *
  * Three jobs:
  * 1. Discover missing edges between semantically related neurons
- * 2. Prune forgotten nodes (configurable)
+ * 2. Archive neurons that were shown repeatedly and never used (opt-in)
  * 3. Pre-compute GDS scores (PageRank, betweenness, community)
  */
 
 import { resolveModel } from '../llm.js';
 import { getDaemonConfig } from './loader.js';
 import { livePredicate } from '../namespaces.js';
+import { HELD_NAMESPACE } from '../held.js';
 
 function chunk(arr, size) {
   const out = [];
@@ -101,6 +102,85 @@ async function findUnspidered({ runCypher, ns = null, log = () => {} }) {
 export { findUnspidered, ORPHAN_RETRY_DAYS };
 
 export { recomputeGDS, GDS_NODE_QUERY, GDS_REL_QUERY };
+
+// --- Pruning ---
+//
+// Off by default, and switched on only by spider.pruneUnusedNeurons: true.
+// The earlier switch, spider.pruneEnabled, is ignored whatever its value. It
+// shipped as true while nothing counted times_surfaced, so the prune could
+// never match; a config kept from then must not start removing neurons now
+// that the counter is live.
+//
+// A neuron is pruned only when all of this holds:
+//   - it is a current neuron of the graph being spidered (never the held one)
+//   - tier T3_archive and base_score below pruneThreshold
+//   - shown at least pruneMinSurfaced times and judged dismissed at least
+//     pruneMinDismissed times
+//   - never pursued (a chase or a used/useful verdict counts as a pursuit)
+//   - created, and last refreshed, more than pruneMinAge days ago
+//   - no other neuron links to it, and it links to fewer than 3
+//   - it is not the current version of a corrected fact (no SUPERSEDES edge)
+//
+// Pruning archives, it does not delete: the neuron is renamed and marked
+// superseded, the state every recall path already leaves out, and keeps its
+// content and edges. pruned_at tells it from a corrected fact. To restore one,
+// remove superseded, superseded_at and pruned_at and give it its name back.
+const PRUNE_BATCH = 10;
+
+let warnedOldPruneKey = false;
+
+function warnIfOldPruneKey(daemonConfig, log) {
+  if (warnedOldPruneKey || !daemonConfig.pruneEnabled) return;
+  warnedOldPruneKey = true;
+  log('spider', 'warn', 'spider.pruneEnabled is set in the config and is ignored: it no longer switches pruning on. Remove it; to prune unused neurons set spider.pruneUnusedNeurons to true.');
+}
+
+async function pruneUnused({ runCypher, ns = null, daemonConfig = {}, log = () => {} }) {
+  if (ns === HELD_NAMESPACE) {
+    log('spider', 'info', 'pruning skipped: held neurons are never pruned');
+    return 0;
+  }
+  const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const params = {
+    ns,
+    threshold: daemonConfig.pruneThreshold ?? 5,
+    minAge: daemonConfig.pruneMinAge ?? 30,
+    minSurfaced: daemonConfig.pruneMinSurfaced ?? 5,
+    minDismissed: daemonConfig.pruneMinDismissed ?? 3,
+    suffix: ` (pruned ${stamp})`,
+  };
+  // One statement, so a neuron pursued between "select" and "archive" cannot
+  // be caught in the gap. A missing counter or date compares as null and
+  // never matches.
+  const pruned = await runCypher(`
+    MATCH (n:Neuron)
+    WHERE ${livePredicate('n')}
+    AND n.tier = 'T3_archive'
+    AND n.base_score < $threshold
+    AND n.times_pursued = 0
+    AND n.times_surfaced >= $minSurfaced
+    AND n.times_dismissed >= $minDismissed
+    AND n.created_at < datetime() - duration({days: $minAge})
+    AND coalesce(n.last_surfaced, n.created_at) < datetime() - duration({days: $minAge})
+    AND NOT ()-[:SYNAPSE]->(n)
+    AND NOT (n)-[:SUPERSEDES]->()
+    AND size([(n)-[:SYNAPSE]->() | 1]) < 3
+    WITH n ORDER BY n.base_score ASC LIMIT ${PRUNE_BATCH}
+    WITH n, n.name AS name
+    SET n.name = name + $suffix, n.superseded = true,
+        n.superseded_at = datetime(), n.pruned_at = datetime()
+    RETURN name, n.base_score AS score
+  `, params).catch(err => {
+    log('spider', 'error', `prune query failed: ${err.message}`);
+    return [];
+  });
+
+  for (const node of pruned) log('spider', 'info', `pruned (archived): ${node.name} (score: ${node.score})`);
+  log('spider', 'info', `pruning: ${pruned.length} neurons archived`);
+  return pruned.length;
+}
+
+export { pruneUnused };
 
 // One Spider run at a time per namespace (each namespace is its own graph; null
 // is the live one). Overlapping runs pick the same un-spidered neurons before
@@ -375,47 +455,10 @@ Which of these candidates should be connected to the source? Only include meanin
 
     log('spider', 'info', `edge discovery: ${neuronsProcessed} neurons processed, ${edgesCreated} edges created`);
 
-    // --- Phase 2: Pruning (hungry spider) ---
-    if (daemonConfig.pruneEnabled) {
-      log('spider', 'info', 'phase 2: pruning forgotten nodes');
-
-      const threshold = daemonConfig.pruneThreshold || 5;
-      const minAgeDays = daemonConfig.pruneMinAge || 30;
-
-      // Find neurons that have completely decayed and were never useful
-      const forgotten = await runCypher(`
-        MATCH (n:Neuron)
-        WHERE ${livePredicate('n')}
-        AND n.tier = 'T3_archive'
-        AND n.times_pursued = 0
-        AND n.times_surfaced > 0
-        AND n.base_score < $threshold
-        AND n.created_at < datetime() - duration({days: $minAge})
-        // Don't prune neurons with many connections (they may be structurally important)
-        WITH n, size([(n)-[:SYNAPSE]-() | 1]) AS connectionCount
-        WHERE connectionCount < 3
-        RETURN n.name AS name, n.flash_summary AS flash, n.base_score AS score,
-               connectionCount, n.created_at AS created
-        ORDER BY n.base_score ASC
-        LIMIT 10
-      `, { threshold, minAge: minAgeDays, ns }).catch(err => {
-        log('spider', 'error', `forgotten query failed: ${err.message}`);
-        return [];
-      });
-
-      for (const node of forgotten) {
-        // Delete the neuron and its synapses
-        await runCypher(`
-          MATCH (n:Neuron {name: $name})
-          WHERE ${livePredicate('n')}
-          DETACH DELETE n
-        `, { name: node.name, ns }).catch(e => log('error', 'warn', e.message));
-
-        log('spider', 'info', `pruned: ${node.name} (score: ${node.score}, connections: ${node.connectionCount})`);
-        neuronsPruned++;
-      }
-
-      log('spider', 'info', `pruning: ${neuronsPruned} neurons removed`);
+    // --- Phase 2: Pruning (off unless spider.pruneUnusedNeurons is true) ---
+    warnIfOldPruneKey(daemonConfig, log);
+    if (daemonConfig.pruneUnusedNeurons === true) {
+      neuronsPruned = await pruneUnused({ runCypher, ns, daemonConfig, log });
     }
 
     // --- Phase 3: GDS Score Pre-computation ---
