@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import spider from '../daemons/spider.js';
 import { loadConfig } from '../daemons/loader.js';
 
-// Spider reads its settings (enabled, and so on) from the repo's daemon-config.json.
+// Spider reads its settings (enabled, and so on) from the shipped default config.
 await loadConfig();
 
 // A runCypher stub that counts calls and can hold its first call open, so a
@@ -95,6 +95,42 @@ test('namespaces are locked independently, and the live graph is its own', async
 
   a.release();
   await p1;
+});
+
+test('a run that never settles stops blocking once its lock is stale', async (t) => {
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  t.after(() => { Date.now = realNow; });
+
+  const stuck = stubs({ hold: true });
+  const p1 = spider.run(args(stuck, 'test-lock-stale'));
+  await tick();
+
+  now += 359 * 60 * 1000;
+  const early = stubs();
+  assert.equal((await spider.run(args(early, 'test-lock-stale'))).skipped, 'already running', 'still locked inside the limit');
+
+  now += 2 * 60 * 1000; // past the 360-minute default
+  const late = stubs({ hold: true });
+  const p2 = spider.run(args(late, 'test-lock-stale'));
+  await tick();
+  assert.ok(late.cypher > 0, 'the new run proceeds');
+  const takeover = late.logs.find(l => /taken over/.test(l.msg));
+  assert.ok(takeover, 'the takeover is logged');
+  assert.equal(takeover.level, 'warn');
+  assert.match(takeover.msg, /NOT stopped/, 'says the earlier run may still be working');
+
+  // The stuck run settling late must not release the lock its successor holds.
+  stuck.release();
+  await p1;
+  const third = stubs();
+  assert.equal((await spider.run(args(third, 'test-lock-stale'))).skipped, 'already running');
+
+  late.release();
+  await p2;
+  const fourth = stubs();
+  assert.equal((await spider.run(args(fourth, 'test-lock-stale'))).skipped, undefined);
 });
 
 test('a run that throws releases the lock', async () => {

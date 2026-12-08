@@ -48,18 +48,38 @@ function isResearchWorthy(prompt) {
   return true;
 }
 
-// Swarm-internal lexicon: names that only mean something inside one
-// deployment (agent nicknames, chat rooms, private project names). A topic
-// mentioning one is conversation about the local setup itself — the open web
-// has no context for it, and research on it comes back about an unrelated
-// subject that shares the name. Empty by default; list your own terms in
-// daemon-config.json → prowler.swarmLexicon (case-insensitive substrings).
-function isSwarmInternal(text, lexicon) {
+// Private terms: words that must never be sent to a web search, such as
+// internal project, product or host names. The open web has no context for
+// them, so research comes back about an unrelated subject that shares the
+// name, and the term itself leaves the machine. Empty by default; list your
+// own in the daemon config under prowler.privateTerms (case-insensitive
+// substrings). A single string is read as a list of one. Any other value that
+// is not a list cannot be used: it is reported once, because ignoring it in
+// silence would send the terms it was meant to protect to the web.
+let warnedBadPrivateTerms = false;
+
+function privateTerms(daemonConfig, log = () => {}) {
+  // swarmLexicon is the earlier name of the same list and is still read.
+  return ['privateTerms', 'swarmLexicon']
+    .flatMap(key => {
+      const value = daemonConfig?.[key];
+      if (Array.isArray(value)) return value;
+      if (typeof value === 'string') return [value];
+      if (value !== undefined && value !== null && !warnedBadPrivateTerms) {
+        warnedBadPrivateTerms = true;
+        log('research', 'warn', `prowler.${key} must be a list of strings (or one string) and is IGNORED as configured: no term from it is kept from web research`);
+      }
+      return [];
+    })
+    .map(term => String(term).trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isPrivateTopic(text, terms) {
   const t = String(text || '').toLowerCase();
   // A bare PR/issue number is always about one of our own repos
   if (/\b(pr|pull request|issue)\s*#?\d+\b/i.test(t)) return true;
-  if (!Array.isArray(lexicon)) return false;
-  return lexicon.some(term => t.includes(String(term).toLowerCase()));
+  return terms.some(term => t.includes(term));
 }
 
 // Detect if a topic string is a genuine researchable concept vs conversation metadata
@@ -105,9 +125,9 @@ export default {
     // Strict gate: only fire on genuinely research-worthy prompts
     if (!isResearchWorthy(prompt)) return [];
 
-    // Swarm-internal turns never go to the web
-    if (isSwarmInternal(prompt, daemonConfig.swarmLexicon)) {
-      log('research', 'info', 'brave skipped: swarm-internal prompt');
+    // A prompt that names a private term never goes to the web
+    if (isPrivateTopic(prompt, privateTerms(daemonConfig, log))) {
+      log('research', 'info', 'brave skipped: prompt names a private term');
       return [];
     }
 
@@ -148,12 +168,12 @@ export default {
     if (!perplexityKey) return { neurons: 0 };
     if (!topics || topics.length === 0) return { neurons: 0 };
 
-    // Filter to genuinely researchable topics that aren't about the swarm itself
-    const researchable = topics.filter(t =>
-      isResearchableTopic(t) && !isSwarmInternal(t, daemonConfig.swarmLexicon));
-    const swarmSkipped = topics.filter(t => isResearchableTopic(t) && isSwarmInternal(t, daemonConfig.swarmLexicon)).length;
-    if (swarmSkipped > 0) {
-      log('research', 'info', `deep research: ${swarmSkipped} swarm-internal topics skipped`);
+    // Filter to genuinely researchable topics that name no private term
+    const terms = privateTerms(daemonConfig, log);
+    const researchable = topics.filter(t => isResearchableTopic(t) && !isPrivateTopic(t, terms));
+    const privateSkipped = topics.filter(t => isResearchableTopic(t) && isPrivateTopic(t, terms)).length;
+    if (privateSkipped > 0) {
+      log('research', 'info', `deep research: ${privateSkipped} topics skipped (private term)`);
     }
     if (researchable.length === 0) {
       log('research', 'info', `deep research: 0 researchable topics from ${topics.length} candidates`);
@@ -163,14 +183,19 @@ export default {
     // Stop fires after every turn, so the budget is kept on the session: a
     // topic is tried once, and a session gets maxDeepResearchPerSession tries.
     const tried = session ? (session.deepResearchTopics ||= []) : [];
-    const budget = (daemonConfig.maxDeepResearchPerSession ?? 2) - tried.length;
-    const researchTopics = researchable.filter(t => !tried.includes(t)).slice(0, Math.max(0, budget));
+    const maxTries = daemonConfig.maxDeepResearchPerSession ?? 2;
+    const researchTopics = researchable.filter(t => !tried.includes(t)).slice(0, Math.max(0, maxTries - tried.length));
     if (researchTopics.length === 0) return { neurons: 0 };
 
     let neuronsCreated = 0;
     log('research', 'info', `deep research: ${researchTopics.length} topics (filtered from ${topics.length})`);
 
     for (const topic of researchTopics) {
+      // Checked again here, and claimed before the first await: another call
+      // for the same session may have run while this one was waiting, and the
+      // list above was fixed before that.
+      if (tried.length >= maxTries) break;
+      if (tried.includes(topic)) continue;
       tried.push(topic);
       try {
         // Check before the paid call, not after it.

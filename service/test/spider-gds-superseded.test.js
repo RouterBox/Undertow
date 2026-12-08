@@ -23,7 +23,7 @@ let driver;
 
 async function connect() {
   if (!PASS) return null;
-  const d = neo4j.driver(process.env.NEO4J_URI || 'bolt://localhost:7687',
+  const d = neo4j.driver(process.env.NEO4J_URI || 'bolt://127.0.0.1:7687',
     neo4j.auth.basic(process.env.NEO4J_USER || 'neo4j', PASS), { connectionTimeout: 3000 });
   try {
     await d.executeQuery('CALL gds.version()');
