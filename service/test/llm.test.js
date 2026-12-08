@@ -102,7 +102,7 @@ test('callLLM: non-retryable error returns null', async () => {
 test('callLLM: a request the provider rejects is loud, rate-limited, recorded, and never retried on another model', async () => {
   const { getLLMStatus, resetLLMStatus } = await import('../llm.js');
   resetLLMStatus();
-  assert.deepEqual(getLLMStatus(), { state: 'untested', failing: [], models: {} });
+  assert.deepEqual(getLLMStatus(), { state: 'untested', failing: [], unreachable: [], models: {} });
   const asked = [];
   const notFound = Object.assign(new Error('model: gateway-sonnet does not exist'), { status: 404, error: { error: { type: 'not_found_error' } } });
   const provider = { async createMessage(req) { asked.push(req.model); throw notFound; } };
@@ -126,7 +126,7 @@ test('callLLM: a request the provider rejects is loud, rate-limited, recorded, a
   t += 10 * 60_000;
   await call();
   assert.equal(logs.length, 2);
-  assert.match(logs[1].message, /\(5 more rejection\(s\) since the last such line\)/);
+  assert.match(logs[1].message, /\(5 more since the last such line\)/);
   // A different status is news and is logged at once.
   t += 1000;
   await callLLM('gateway-sonnet', 's', 'u', 10, { provider: { async createMessage() { throw Object.assign(new Error('thinking.type: unsupported'), { status: 400 }); } }, log, now });
@@ -152,12 +152,92 @@ test('callLLM: a request the provider rejects is loud, rate-limited, recorded, a
   resetLLMStatus();
 });
 
-test('callLLM: a busy model (429/529) and a connection failure are not recorded as rejections', async () => {
+test('callLLM: only 400, 401, 403, 404 and 422 are called a rejection to fix; other HTTP errors get a shorter line and count as unreachable', async () => {
   const { getLLMStatus, resetLLMStatus } = await import('../llm.js');
+  const throwing = (status) => ({ async createMessage() { throw Object.assign(new Error(`upstream said ${status}`), { status }); } });
+  let t = Date.parse('2030-01-01T00:00:00Z');
+  const now = () => t;
+  for (const status of [400, 401, 403, 404, 422]) {
+    resetLLMStatus();
+    const logs = [];
+    await callLLM('m-1', 's', 'u', 10, { provider: throwing(status), log: (e, level, message) => logs.push(message), now });
+    assert.match(logs[0], new RegExp(`MODEL CALL REJECTED: HTTP ${status} `));
+    assert.match(logs[0], /returns nothing until this is fixed/);
+    assert.equal(getLLMStatus().state, 'failing', String(status));
+  }
+  for (const status of [408, 500, 502, 503, 504]) {
+    resetLLMStatus();
+    const logs = [];
+    const log = (e, level, message) => logs.push({ level, message });
+    for (let i = 0; i < 4; i++) { t += 1000; assert.equal(await callLLM('m-1', 's', 'u', 10, { provider: throwing(status), log, now }), null); }
+    assert.equal(logs.length, 1, `${status}: the same limit of one line per window`);
+    assert.equal(logs[0].level, 'error');
+    assert.match(logs[0].message, new RegExp(`MODEL CALL FAILED: HTTP ${status} `));
+    assert.doesNotMatch(logs[0].message, /until this is fixed|model id|UNDERTOW_/, `${status}: no advice to change the configuration`);
+    assert.ok(logs[0].message.length < 160);
+    const st = getLLMStatus();
+    assert.deepEqual([st.state, st.failing, st.unreachable], ['unreachable', [], ['m-1']], String(status));
+    assert.equal(st.models['m-1'].rejected, 0);
+    assert.equal(st.models['m-1'].unreachable, 4);
+    assert.deepEqual([st.models['m-1'].lastUnreachable.reason, st.models['m-1'].lastUnreachable.status], ['http', status]);
+    t += 10 * 60_000;
+    await callLLM('m-1', 's', 'u', 10, { provider: throwing(status), log, now });
+    assert.match(logs[1].message, /\(3 more since the last such line\)/);
+  }
   resetLLMStatus();
-  const conn = { async createMessage() { throw Object.assign(new Error('socket hang up'), { connection: true }); } };
-  assert.equal(await callLLM('claude-haiku-5-5', 's', 'u', 10, { provider: conn }), null);
-  assert.equal(getLLMStatus().state, 'untested');
+});
+
+test('getLLMStatus: a connection failure, a timeout and a model still busy after every retry show as unreachable; a good call clears it', async () => {
+  const { getLLMStatus, resetLLMStatus } = await import('../llm.js');
+  const { default: Anthropic } = await import('@anthropic-ai/sdk');
+  resetLLMStatus();
+  const throwing = (e) => ({ async createMessage() { throw e; } });
+  const good = { async createMessage() { return { content: [{ type: 'text', text: 'ok' }] }; } };
+
+  assert.equal(await callLLM('m-conn', 's', 'u', 10, { provider: throwing(Object.assign(new Error('socket hang up'), { connection: true })) }), null);
+  assert.equal(await callLLM('m-timeout', 's', 'u', 10, { provider: throwing(new Anthropic.APIConnectionTimeoutError()) }), null);
+  let st = getLLMStatus();
+  assert.equal(st.state, 'unreachable');
+  assert.deepEqual(st.unreachable, ['m-conn', 'm-timeout']);
+  assert.equal(st.models['m-conn'].lastUnreachable.reason, 'connection');
+  assert.equal(st.models['m-timeout'].lastUnreachable.reason, 'timeout');
+  assert.equal(st.models['m-conn'].state, 'unreachable');
+  assert.equal(st.models['m-conn'].failing, false);
+
+  // Busy through every retry, the fallback model included: both are recorded.
+  assert.equal(await callLLM('m-busy', 's', 'u', 10, { provider: throwing(Object.assign(new Error('rate limited'), { status: 429 })) }), null);
+  st = getLLMStatus();
+  assert.deepEqual(st.models['m-busy'].lastUnreachable.reason, 'busy');
+  assert.equal(st.models['m-busy'].lastUnreachable.status, 429);
+  assert.equal(st.models[resolveModel('fallback')].state, 'unreachable');
+
+  // A rejection outranks it in the overall state; a good call on a model clears that model.
+  await callLLM('m-bad', 's', 'u', 10, { provider: throwing(Object.assign(new Error('no such model'), { status: 404 })) });
+  assert.equal(getLLMStatus().state, 'failing');
+  for (const m of ['m-conn', 'm-timeout', 'm-busy', 'm-bad', resolveModel('fallback')]) await callLLM(m, 's', 'u', 10, { provider: good });
+  st = getLLMStatus();
+  assert.deepEqual([st.state, st.failing, st.unreachable], ['ok', [], []]);
+  assert.equal(st.models['m-conn'].unreachable, 1, 'the count stays');
+  resetLLMStatus();
+});
+
+test('the provider message in a log line is cut to 200 characters and carries no key or token', async () => {
+  const { safeDetail, resetLLMStatus } = await import('../llm.js');
+  resetLLMStatus();
+  // Made-up values in the shapes credentials take (assembled here so that no scanner takes them for real ones).
+  const secrets = [['sk', 'ant', 'api03', 'AbCdEfGhIjKlMnOpQrSt'].join('-'), 'abc.def-ghi_jklmnop', 'abcdef123456', ['eyJ' + 'hbGciOiJIUzI1NiJ9', 'eyJ' + 'zdWIiOiIxIn0', 'sig_nature-1'].join('.'), '0123456789abcdef'.repeat(2) + '0123'];
+  const text = `invalid x-api-key: ${secrets[0]}; Authorization: Bearer ${secrets[1]} refused; api_key=${secrets[2]}; token ${secrets[3]}; key ${secrets[4]}`;
+  const logs = [];
+  const log = (endpoint, level, message, data) => logs.push({ message, detail: data?.detail });
+  await callLLM('m-1', 's', 'u', 10, { provider: { async createMessage() { throw Object.assign(new Error(text), { status: 401 }); } }, log });
+  await callLLM('m-2', 's', 'u', 10, { provider: { async createMessage() { throw Object.assign(new Error(text), { connection: true }); } }, log });
+  assert.equal(logs.length, 2);
+  for (const secret of secrets) assert.equal(JSON.stringify(logs).includes(secret), false, `not logged: ${secret.slice(0, 6)}...`);
+  assert.match(logs[0].detail, /invalid x-api-key: \[redacted\]/);
+  // What is not a credential is kept, and the length limit still holds.
+  assert.equal(safeDetail('model: gateway-sonnet does not exist (request req_011CSHoEeqs5C35K2UUqR7Fy)'), 'model: gateway-sonnet does not exist (request req_011CSHoEeqs5C35K2UUqR7Fy)');
+  assert.equal(safeDetail('thinking.type: unsupported'), 'thinking.type: unsupported');
+  assert.equal(safeDetail('word '.repeat(100)).length, 200);
   resetLLMStatus();
 });
 
