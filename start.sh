@@ -94,6 +94,18 @@ if curl -s http://localhost:3030/health > /dev/null 2>&1; then
         PID=$(ss -ltnpH 'sport = :3030' 2>/dev/null | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | head -1)
       fi
       if [ -n "$PID" ]; then
+        # Only ever stop Undertow: the listener must be a process started from
+        # service/server.js. Anything else on the port is left alone.
+        PID_ARGS=$(ps -o args= -p "$PID" 2>/dev/null)
+        case "$PID_ARGS" in
+          *server.js*) ;;
+          *)
+            echo "ERROR: port 3030 is held by process $PID, which does not look like the Undertow service:"
+            echo "  ${PID_ARGS:-(command line not readable)}"
+            echo "  It was NOT stopped. Stop it yourself, or free the port, then run this script again."
+            exit 1
+            ;;
+        esac
         kill "$PID" 2>/dev/null
         # Give it a few seconds to exit, then force it.
         for _ in 1 2 3 4 5; do
