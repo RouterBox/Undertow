@@ -132,6 +132,7 @@ Only include memories that are likely relevant to the working directory or recen
 
 const EXCERPT_MAX_CHARS = 6000;
 const EXCERPT_PROMPT_MAX_CHARS = 1000;
+const EXCERPT_START_SHARE = 0.25;
 
 // Read the current turn out of a Claude Code JSONL transcript: everything since
 // the last prompt. Returns { prompt, reply, origin } where reply holds one item
@@ -219,8 +220,17 @@ function buildTranscriptExcerpt(raw, maxChars = EXCERPT_MAX_CHARS) {
   const head = turn.prompt === null ? '' : `User: ${turn.prompt.substring(0, EXCERPT_PROMPT_MAX_CHARS)}\n`;
   const body = turn.reply.map(r => (r.text !== undefined ? `Assistant: ${r.text}` : `[tool] ${r.tool}`)).join('\n');
   const room = Math.max(0, maxChars - head.length);
-  // When it must be cut, keep the END of the reply: that is where the answer is.
-  return head + (body.length > room ? body.slice(-room) : body);
+  if (body.length <= room) return head + body;
+  // When it must be cut, most of the room goes to the END of the reply: that is
+  // where the answer is. The START is kept too (a quarter of the room): a flash
+  // is injected with the prompt, so the reply often takes it up in its opening
+  // lines, and a long run of tool calls would otherwise push that out of the
+  // judge's sight. The size of the excerpt does not change.
+  const mark = '\n[... middle of the turn left out ...]\n';
+  const startRoom = Math.floor(room * EXCERPT_START_SHARE);
+  const endRoom = room - startRoom - mark.length;
+  if (endRoom <= 0) return head + body.slice(-room);
+  return head + body.slice(0, startRoom) + mark + body.slice(-endRoom);
 }
 
 // The assistant's own words in the current turn, as paragraphs (split on blank

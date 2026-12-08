@@ -92,7 +92,7 @@ test('excerpt: returns the prompt, assistant reply and tool calls when the file 
   }
 });
 
-test('excerpt: capped, keeping the END of the assistant text; injected flashes are stripped', () => {
+test('excerpt: capped, keeping the START and the END of the reply; injected flashes are stripped', () => {
   const raw = jsonl(
     userLine('Summarise the lighthouse report.'),
     assistantLine({ type: 'text', text: `START-MARKER ${'filler '.repeat(2000)} END-MARKER` }),
@@ -103,8 +103,30 @@ test('excerpt: capped, keeping the END of the assistant text; injected flashes a
   assert.ok(excerpt.length <= 6000);
   assert.match(excerpt, /^User: Summarise the lighthouse report\./);
   assert.ok(excerpt.includes('END-MARKER') && excerpt.endsWith('After the block.'));
-  assert.ok(!excerpt.includes('START-MARKER'));
+  // The opening of the reply is kept as well as its end: a flash is often taken
+  // up in the first lines, before a long run of tool calls.
+  assert.ok(excerpt.includes('Assistant: START-MARKER'));
+  assert.equal(excerpt.split('[... middle of the turn left out ...]').length, 2, 'one mark where the middle was cut');
   assert.ok(!excerpt.includes('echoed memory line'), 'ouroboros guard still applied');
+});
+
+test('excerpt: use of a flash at the start of a long turn stays in sight of the judge', () => {
+  const tools = Array.from({ length: 80 }, (_, i) => assistantLine({ type: 'tool_use', id: `t${i}`, name: 'Read', input: { file_path: `/lighthouse/logbook/page-${i}-${'x'.repeat(60)}.txt` } }));
+  const raw = jsonl(
+    userLine('Check every page of the lighthouse logbook.'),
+    assistantLine({ type: 'text', text: 'The lamp was rewired in March, so I will start from the March pages.' }),
+    ...tools,
+    assistantLine({ type: 'text', text: 'All eighty pages are consistent.' })
+  );
+  const excerpt = buildTranscriptExcerpt(raw);
+  assert.ok(excerpt.length <= 6000);
+  assert.ok(excerpt.includes('The lamp was rewired in March'), 'the opening paragraph survives 80 tool calls');
+  assert.ok(excerpt.endsWith('Assistant: All eighty pages are consistent.'));
+});
+
+test('excerpt: a reply that fits is not cut or marked', () => {
+  const excerpt = buildTranscriptExcerpt(jsonl(userLine('Short?'), assistantLine({ type: 'text', text: 'Yes.' })));
+  assert.equal(excerpt, 'User: Short?\nAssistant: Yes.');
 });
 
 test('excerpt: null for text that is not JSONL or holds no messages (caller falls back)', () => {
