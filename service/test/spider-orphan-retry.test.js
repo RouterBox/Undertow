@@ -74,3 +74,20 @@ test('a retried orphan that gets marked again drops out until the next window', 
   assert.ok(!picked.includes('orphan-stale'), 'no retry storm: one pass per window');
   assert.ok(picked.includes('orphan-staler'));
 });
+
+test('an orphan with a longer wait of its own is left alone until that wait is over', async (t) => {
+  if (!driver) return t.skip('no Neo4j reachable (set NEO4J_PASS to run)');
+  const runCypher = async (q, p = {}) => (await driver.executeQuery(q, p)).records.map(r => r.toObject());
+  // Last pass 10 days ago: past the base wait, inside a 28-day one.
+  await runCypher(`
+    CREATE (:Neuron {name: 'orphan-backed-off', namespace: $ns, spidered: true, spider_retries: 2, spider_retry_days: 28.0, spidered_at: datetime() - duration({days: 10}), created_at: datetime()})
+    CREATE (:Neuron {name: 'orphan-wait-over', namespace: $ns, spidered: true, spider_retries: 2, spider_retry_days: 28.0, spidered_at: datetime() - duration({days: 29}), created_at: datetime()})
+  `, { ns });
+  const rows = await findUnspidered({ runCypher, ns });
+  const picked = rows.map(r => r.name);
+  assert.ok(!picked.includes('orphan-backed-off'));
+  assert.ok(picked.includes('orphan-wait-over'));
+  const over = rows.find(r => r.name === 'orphan-wait-over');
+  assert.equal(over.spidered, true);
+  assert.equal(Number(over.retries?.low ?? over.retries), 2);
+});

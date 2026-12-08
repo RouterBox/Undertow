@@ -76,12 +76,26 @@ async function recomputeGDS(runCypher, log, ns = null) {
 // A neuron is marked spidered after one pass whether or not that pass found it
 // an edge. One that found none is an orphan, and the graph it failed to connect
 // to keeps growing, so it gets another pass after this many days.
+// Each retry that still finds no edge doubles the wait, up to
+// ORPHAN_RETRY_MAX_DAYS, so a neuron that never connects costs less and less
+// instead of one pass a week for ever.
 const ORPHAN_RETRY_DAYS = 7;
+const ORPHAN_RETRY_MAX_DAYS = 180;
+
+/** Days an orphan waits for its next pass, after `retries` retries that found no edge. */
+function orphanRetryDays(retries) {
+  const r = Math.max(0, Math.floor(Number(retries) || 0));
+  return Math.min(ORPHAN_RETRY_MAX_DAYS, ORPHAN_RETRY_DAYS * 2 ** Math.min(r, 10));
+}
+
+// A driver integer ({ low, high }) or a plain number, as a number.
+const toNumber = (v) => Number(v?.low ?? v ?? 0) || 0;
 
 /**
  * The next neurons for edge discovery (at most 20): those never spidered,
- * newest first, then orphans (no SYNAPSE at all) whose last pass is at least
- * ORPHAN_RETRY_DAYS old, longest-waiting first.
+ * newest first, then orphans (no SYNAPSE at all) whose last pass is older
+ * than their own wait (spider_retry_days; ORPHAN_RETRY_DAYS when a neuron has
+ * none yet), longest-waiting first.
  */
 async function findUnspidered({ runCypher, ns = null, log = () => {} }) {
   return runCypher(`
@@ -89,8 +103,9 @@ async function findUnspidered({ runCypher, ns = null, log = () => {} }) {
     WHERE ${livePredicate('n')}
     AND ((n.spidered IS NULL OR n.spidered = false)
       OR (NOT (n)-[:SYNAPSE]-()
-          AND (n.spidered_at IS NULL OR n.spidered_at < datetime() - duration({days: $retryDays}))))
-    RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type
+          AND (n.spidered_at IS NULL OR n.spidered_at < datetime() - duration({days: coalesce(n.spider_retry_days, $retryDays)}))))
+    RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
+           coalesce(n.spidered, false) AS spidered, coalesce(n.spider_retries, 0) AS retries
     ORDER BY coalesce(n.spidered, false), n.spidered_at ASC, n.created_at DESC
     LIMIT 20
   `, { ns, retryDays: ORPHAN_RETRY_DAYS }).catch(err => {
@@ -99,7 +114,7 @@ async function findUnspidered({ runCypher, ns = null, log = () => {} }) {
   });
 }
 
-export { findUnspidered, ORPHAN_RETRY_DAYS };
+export { findUnspidered, orphanRetryDays, ORPHAN_RETRY_DAYS, ORPHAN_RETRY_MAX_DAYS };
 
 export { recomputeGDS, GDS_NODE_QUERY, GDS_REL_QUERY };
 
@@ -460,10 +475,15 @@ Which of these candidates should be connected to the source? Only include meanin
           }
         }
 
-        // Mark as spidered
+        // Mark as spidered. A neuron that was already spidered is here as an
+        // orphan retry: count it, and lengthen its wait for the next one. (If
+        // this pass gave it an edge it is no longer an orphan and the wait is moot.)
+        const retries = neuron.spidered === true ? toNumber(neuron.retries) + 1 : 0;
         await runCypher(
-          `MATCH (n:Neuron {name: $name}) WHERE ${livePredicate('n')} SET n.spidered = true, n.spidered_at = datetime()`,
-          { name: neuron.name, ns }
+          `MATCH (n:Neuron {name: $name}) WHERE ${livePredicate('n')}
+           SET n.spidered = true, n.spidered_at = datetime(),
+               n.spider_retries = $retries, n.spider_retry_days = $retryDays`,
+          { name: neuron.name, ns, retries, retryDays: orphanRetryDays(retries) }
         ).catch(e => log('error', 'warn', e.message));
         neuronsProcessed++;
       }
