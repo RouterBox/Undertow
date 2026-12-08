@@ -489,6 +489,9 @@ const UNDATED_TURN_WINDOW_MS = 10 * 60 * 1000;
 // this long.
 const MAX_FLASH_NEURON_NAMES = 40;
 const MAX_LISTED_NAME_CHARS = 120;
+// Corrections kept as new insights that a session remembers, to recognise the
+// same correction when it comes back (see the updates block in handleSummarize).
+const MAX_KEPT_CORRECTIONS = 20;
 
 // A neuron name that can be put on one line of the prompt and copied back
 // exactly.
@@ -713,8 +716,17 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // summarizer (flashNeuronNames): any other name is a guess, and a guess that
   // happens to match a live neuron must not replace it. An update may also name
   // a listed neuron that is gone. Such an update is not dropped: its content
-  // is kept as a new insight under the name it gave, written by the insight
-  // loop below with that loop's checks, and the count is logged.
+  // is offered as a new insight under the name it gave and goes through the
+  // insight loop below, which says in one log line what became of each (counts
+  // only). Two checks keep a correction that comes back turn after turn, under
+  // a differently guessed name each time, from making a near-duplicate each
+  // time: the name must be free, and the content must not echo (echoOf, the
+  // held-insight comparison) an insight written earlier in this turn or a
+  // correction this session already kept. It is NOT compared with the neuron
+  // it corrects: a correction always overlaps that neuron, so that comparison
+  // would drop every correction.
+  const fromUpdates = new Set(); // the insights offered in place of an update
+  const updateFate = { kept: 0, nameTaken: 0, repeat: 0, unusable: 0, failed: 0 };
   if (!agentSession && !holdAll && Array.isArray(parsed.updates) && parsed.updates.length) {
     //
     // A turn whose model call was retried is applied late, up to about 45
@@ -722,7 +734,6 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
     // meantime (a supersession makes a new neuron under the name), the late
     // update holds the older knowledge and is not applied. When the check itself
     // fails the update is not applied either: it cannot be shown to be safe.
-    let unresolved = 0;
     let stale = 0;
     for (const upd of parsed.updates) {
       if (!upd || typeof upd !== 'object') continue;
@@ -743,18 +754,16 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
         });
         embedNeuron(upd.existing_name, upd.flash_summary || '', ns).catch(e => log('error', 'warn', e.message));
       } else {
-        unresolved++;
-        parsed.insights = [...(Array.isArray(parsed.insights) ? parsed.insights : []), {
+        const offered = {
           name: upd.existing_name, node_type: 'fact',
           flash_summary: upd.flash_summary, body: upd.body, event_date: upd.event_date
-        }];
+        };
+        fromUpdates.add(offered);
+        parsed.insights = [...(Array.isArray(parsed.insights) ? parsed.insights : []), offered];
       }
     }
     if (stale) {
       log('summarize', 'warn', `${stale} of ${parsed.updates.length} update(s) from a retried turn not applied: the neuron changed after the turn's Stop`);
-    }
-    if (unresolved) {
-      log('summarize', 'warn', `${unresolved} of ${parsed.updates.length} update(s) not applied: no live neuron has the name given; kept as new insight(s)`);
     }
   }
 
@@ -775,12 +784,18 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   }
   if (parsed.insights?.length) {
     const injected = held ? await recentlyInjected(session, runCypher, ns, log, stopAt) : [];
+    const writtenThisTurn = [];
     for (const offered of parsed.insights) {
+      const fromUpdate = fromUpdates.has(offered);
       // One unusable insight, or one failed write, must not cost the turn its
       // other insights: each is handled on its own.
       try {
       const insight = usableInsight(offered, log);
-      if (!insight) continue;
+      if (!insight) { if (fromUpdate) updateFate.unusable++; continue; }
+      if (fromUpdate && echoOf(insight, [...writtenThisTurn, ...(session.keptCorrections || [])])) {
+        updateFate.repeat++;
+        continue;
+      }
       const kind = agentSession ? durableKind(insight) : null;
       if (agentSession && !kind) {
         countHeld('droppedNoKind');
@@ -807,6 +822,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
         countHeld('skippedNameTaken');
         log('summarize', 'info', `insight (${kind || 'unknown origin'}) not written: a neuron already has its name`);
       }
+      if (existing.length > 0 && fromUpdate) updateFate.nameTaken++;
       if (existing.length === 0) {
         const uid = randomUUID();
         const eventDate = typeof insight.event_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(insight.event_date) ? insight.event_date : null;
@@ -828,6 +844,12 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
           body: insight.body || '', project, ns: insightNs, eventDate,
           originSession: session_id || null, originKind, durableKind: kind
         });
+        const written = { name: insight.name, flash_summary: insight.flash_summary, body: insight.body || '' };
+        writtenThisTurn.push(written);
+        if (fromUpdate) {
+          updateFate.kept++;
+          session.keptCorrections = [...(session.keptCorrections || []), written].slice(-MAX_KEPT_CORRECTIONS);
+        }
         // A held insight of unknown origin keeps the connections it offered as
         // data: edges cannot cross into the live graph, so they are made when
         // the neuron is released (held.js). Nothing the turn offered is lost.
@@ -884,9 +906,20 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
         }
       }
       } catch (e) {
+        if (fromUpdate) updateFate.failed++;
         log('summarize', 'error', `insight not written: ${e.message}`);
       }
     }
+  }
+  if (fromUpdates.size) {
+    const parts = [
+      [updateFate.kept, 'kept as new insight(s)'],
+      [updateFate.nameTaken, 'not written, a neuron already has the name given'],
+      [updateFate.repeat, 'not written, a repeat of an insight of this turn or of a correction already kept this session'],
+      [updateFate.unusable, 'not written, nothing usable in it'],
+      [updateFate.failed, 'not written, the write failed']
+    ].filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
+    log('summarize', 'warn', `${fromUpdates.size} of ${parsed.updates.length} update(s) not applied (the name given was not a listed neuron's, or no live neuron has it): ${parts.join('; ')}`);
   }
 
   // Record train of thought. A topic neuron is written to the session's own

@@ -126,7 +126,7 @@ test('an update whose name matches no live neuron is kept as a new insight, and 
   assert.ok(!h.calls.some(c => c.p?.archivedName?.startsWith('Kettle cutout temperature')), 'nothing was archived for it');
   const line = h.logs.find(l => /not applied/.test(l.message));
   assert.deepEqual({ endpoint: line.endpoint, level: line.level, message: line.message },
-    { endpoint: 'summarize', level: 'warn', message: '1 of 2 update(s) not applied: no live neuron has the name given; kept as new insight(s)' });
+    { endpoint: 'summarize', level: 'warn', message: "1 of 2 update(s) not applied (the name given was not a listed neuron's, or no live neuron has it): 1 kept as new insight(s)" });
 });
 
 test('an unresolved update with nothing usable in it is reported by the insight check, and a malformed one does not throw', async () => {
@@ -134,4 +134,48 @@ test('an unresolved update with nothing usable in it is reported by the insight 
   await handleSummarize(h.deps);
   assert.equal(h.created().length, 0);
   assert.ok(h.logs.some(l => l.message === 'insight not written: it has no name'));
+});
+
+const CORRECTION = { flash_summary: 'The kettle cutout trips at 94 degrees, not 96', body: 'Measured the kettle cutout again with a probe. It trips at 94 degrees, two below the label.', reason: 'measured' };
+const notApplied = (h) => h.logs.filter(l => /update\(s\) not applied/.test(l.message)).map(l => l.message.split('): ')[1]);
+
+test('the same correction coming back under another guessed name is not written a second time', async () => {
+  const session = { activeTopics: [], pendingFlashes: [] };
+  const first = harness({ updates: [{ existing_name: 'Kettle cutout temperature', ...CORRECTION }] });
+  first.deps.session = session;
+  await handleSummarize(first.deps);
+  assert.deepEqual(first.created().map(c => c.name), ['Kettle cutout temperature']);
+
+  // A later turn of the same session: the same knowledge, reworded, another name.
+  const second = harness({ updates: [{ existing_name: 'Cutout trip point', flash_summary: 'Kettle cutout trips at 94 degrees', body: 'The kettle cutout trips at 94 degrees when measured with a probe, two below the 96 on the label.', reason: 'again' }] });
+  second.deps.session = session;
+  await handleSummarize(second.deps);
+  assert.deepEqual(second.created(), [], 'no near-duplicate');
+  assert.deepEqual(notApplied(second), ['1 not written, a repeat of an insight of this turn or of a correction already kept this session']);
+
+  // A different correction in the same session is still kept.
+  const third = harness({ updates: [{ existing_name: 'Descaling interval', flash_summary: 'Descale every six weeks in soft water', body: 'Soft water leaves little limescale. Six weeks between descaling runs is enough.', reason: 'new' }] });
+  third.deps.session = session;
+  await handleSummarize(third.deps);
+  assert.deepEqual(third.created().map(c => c.name), ['Descaling interval']);
+});
+
+test('an update that repeats an insight written in the same turn is not written twice', async () => {
+  const h = harness({
+    insights: [{ name: 'Cutout trips at 94', node_type: 'fact', flash_summary: CORRECTION.flash_summary, body: CORRECTION.body }],
+    updates: [{ existing_name: 'Kettle cutout temperature', ...CORRECTION }]
+  });
+  await handleSummarize(h.deps);
+  assert.deepEqual(h.created().map(c => c.name), ['Cutout trips at 94']);
+  assert.equal(notApplied(h).length, 1);
+  assert.match(notApplied(h)[0], /^1 not written, a repeat of /);
+});
+
+test('when a neuron already has the name given, the log says the update was not written, not that it was kept', async () => {
+  // The name is live but was not listed (or the read for the supersession failed):
+  // the update is not applied, and the insight loop finds the name taken.
+  const h = harness({ live: ['Kettle cutout'], updates: [{ existing_name: 'Kettle cutout', ...CORRECTION }] });
+  await handleSummarize(h.deps);
+  assert.deepEqual(h.created(), []);
+  assert.deepEqual(notApplied(h), ['1 not written, a neuron already has the name given']);
 });
