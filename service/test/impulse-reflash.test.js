@@ -74,6 +74,7 @@ test('a neuron is shown again once the window has passed, and the old entry is p
   const s = newSession();
   await query(s, ['A']);
   s.pendingFlashes[0].turn = Date.now() - 7 * HOUR;
+  s.pendingFlashes[0].judged = true; // its turn stopped long ago
 
   assert.deepEqual((await query(s, ['A'])).shown, ['A']);
   assert.equal(s.pendingFlashes.length, 1, 'the 7h-old entry was pruned, the new one kept');
@@ -128,13 +129,27 @@ test('a candidate is matched on uid when it has one', async () => {
   assert.deepEqual((await query(s, [{ name: 'Renamed', uid: 'u-1' }, 'B'])).shown, ['B']);
 });
 
-test('pruning keeps entries Dreamer still reads (10 min) even with a zero window', async () => {
+test('pruning keeps judged entries Dreamer still reads (10 min) even with a zero window', async () => {
   const s = newSession();
   s.pendingFlashes.push(
-    { turn: Date.now() - 5 * 60_000, flashes: ['x'], flashNeurons: ['Recent'], sourceNeurons: ['Recent'], neuronDomains: {}, neuronDaemons: {} },
-    { turn: Date.now() - 20 * 60_000, flashes: ['y'], flashNeurons: ['Older'], sourceNeurons: ['Older'], neuronDomains: {}, neuronDaemons: {} }
+    { turn: Date.now() - 5 * 60_000, judged: true, flashes: ['x'], flashNeurons: ['Recent'], sourceNeurons: ['Recent'], neuronDomains: {}, neuronDaemons: {} },
+    { turn: Date.now() - 20 * 60_000, judged: true, flashes: ['y'], flashNeurons: ['Older'], sourceNeurons: ['Older'], neuronDomains: {}, neuronDaemons: {} }
   );
   const r = await query(s, ['Recent', 'Older'], { config: { reflashWindowHours: 0 } });
   assert.deepEqual(r.shown, ['Recent', 'Older'], 'a zero window suppresses nothing');
   assert.deepEqual(s.pendingFlashes.map(f => f.flashNeurons[0]), ['Recent', 'Recent'], 'the 20-min entry is pruned, the 5-min one kept');
+});
+
+test('an entry Dreamer has not judged yet outlives a short window: its turn may still be running', async () => {
+  const s = newSession();
+  const entry = (name, ageMs, judged) => ({ turn: Date.now() - ageMs, ...(judged ? { judged: true } : {}), flashes: [`flash ${name}`], flashNeurons: [name], sourceNeurons: [name], neuronDomains: {}, neuronDaemons: {} });
+  s.pendingFlashes.push(
+    entry('Long turn', 3 * HOUR, false),   // injected at the prompt of a turn that has run 3h and has not stopped
+    entry('Judged', 3 * HOUR, true),       // same age, already judged
+    entry('Abandoned', 25 * HOUR, false)   // its turn never reached a Stop
+  );
+  const r = await query(s, ['Long turn', 'B'], { config: { reflashWindowHours: 1 } });
+  assert.deepEqual(r.shown, ['Long turn', 'B'], 'kept for judging, but outside the re-flash window: not suppressed');
+  assert.deepEqual(s.pendingFlashes.map(f => f.flashNeurons[0]), ['Long turn', 'Long turn'], 'the unjudged 3h entry is kept beside the new one; the judged and the day-old ones are pruned');
+  assert.ok(!s.pendingFlashes[0].judged);
 });

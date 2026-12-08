@@ -140,16 +140,26 @@ function markSurfaced({ runCypher, names, ns, log }) {
 // Re-flash window default (config: impulse.reflashWindowHours), the same 6h as
 // Keeper's habituationHours.
 const DEFAULT_REFLASH_WINDOW_HOURS = 6;
-// pendingFlashes is also read by Dreamer: pursuit judging and the held-insight
-// echo check look back 10 minutes, so entries are always kept at least that long.
+// pendingFlashes is also read by Dreamer, in two ways:
+//  - the held-insight echo check reads what was injected in the 10 minutes
+//    before a Stop, judged or not, so every entry is kept at least that long;
+//  - pursuit judging at a Stop takes the entries injected since the turn's own
+//    prompt, however long ago that was (10 minutes is only its fallback, for a
+//    turn whose start it cannot date). An entry Dreamer has not judged yet may
+//    belong to a turn that is still running, so it is kept much longer.
 const DREAMER_LOOKBACK_MS = 10 * 60 * 1000;
+const UNJUDGED_KEEP_MS = 24 * 3600 * 1000;
 
-// Drop pendingFlashes entries older than both the re-flash window and Dreamer's
-// lookback, so the list stops growing. Explicit feedback on a neuron whose entry
-// is gone is applied directly, as it already is for an evicted session.
+// Drop pendingFlashes entries nothing reads any more, so the list stops growing:
+// a judged entry once it is older than both the re-flash window and Dreamer's
+// 10-minute lookback, an unjudged one once it is also older than a day (its
+// turn never reached a Stop). Explicit feedback on a neuron whose entry is gone
+// is applied directly, as it already is for an evicted session.
 function pruneInjections(session, reflashMs) {
-  const cutoff = Date.now() - Math.max(reflashMs, DREAMER_LOOKBACK_MS);
-  session.pendingFlashes = session.pendingFlashes.filter(f => f.turn >= cutoff);
+  const now = Date.now();
+  const keep = Math.max(reflashMs, DREAMER_LOOKBACK_MS);
+  session.pendingFlashes = session.pendingFlashes.filter(f =>
+    now - f.turn <= (f.judged ? keep : Math.max(keep, UNJUDGED_KEEP_MS)));
 }
 
 // --- Query handler ---
