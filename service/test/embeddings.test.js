@@ -81,6 +81,11 @@ test('local model load failure: one loud error, unavailable, /health status show
   assert.equal(st.provider, 'local');
   assert.equal(st.available, false);
   assert.match(st.error, /LOCAL EMBEDDINGS UNAVAILABLE/);
+  // A failure state, not "unconfigured": this is what turns /health to degraded.
+  assert.equal(st.state, 'degraded');
+  assert.equal(st.reason, 'model-load');
+  assert.equal(st.failedCalls, 2, 'the failed load and the failed call are both counted');
+  assert.ok(st.lastErrorAt);
 });
 
 test('gemini provider: initEmbeddings is a no-op and availability is unchanged', async () => {

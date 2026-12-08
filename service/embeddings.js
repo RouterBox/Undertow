@@ -119,6 +119,7 @@ export async function initEmbeddings({ log = (msg) => console.error(msg) } = {})
     return { ok: true };
   } catch {
     log(localLoadError);
+    countLoadFailure();
     return { ok: false, error: localLoadError };
   }
 }
@@ -169,6 +170,14 @@ function recordFailure(message) {
   }
 }
 
+// A local model that failed to load is a failure, not "no provider": count it
+// (the load error itself has already been logged in full, so no second line).
+function countLoadFailure() {
+  callHealth.failures++;
+  callHealth.lastError = String(localLoadError || 'local model failed to load').split('\n')[0].slice(0, 300);
+  callHealth.lastErrorAt = Date.now();
+}
+
 /**
  * A short fixed word for why calls fail. The health endpoints are
  * unauthenticated, so they get this and never the provider's own error text,
@@ -196,7 +205,7 @@ export function _resetEmbeddingHealth() {
 export async function getEmbedding(text) {
   try {
     if (providerName() === 'local') {
-      if (localLoadError) return null; // already reported loudly
+      if (localLoadError) { countLoadFailure(); return null; } // already reported loudly
       const extractor = await getLocalExtractor();
       const out = await extractor(String(text), { pooling: 'mean', normalize: true });
       recordSuccess();
@@ -238,15 +247,19 @@ export function getProviderInfo() {
 export function getEmbeddingStatus() {
   const info = getProviderInfo();
   const configured = isAvailable();
-  // state: unconfigured (no provider usable), degraded (calls are failing),
-  // ok (the last call worked), untested (configured, no call made yet).
-  const state = !configured ? 'unconfigured' : callHealth.failures > 0 ? 'degraded' : callHealth.lastSuccessAt ? 'ok' : 'untested';
+  // A local model that was asked for and failed to load is a failure, the same
+  // as a provider whose calls fail; "unconfigured" is only for no provider set up.
+  const loadFailed = info.provider === 'local' && !!localLoadError;
+  // state: unconfigured (no provider set up), degraded (calls are failing, or
+  // the local model did not load), ok (the last call worked), untested
+  // (configured, no call made yet).
+  const state = loadFailed ? 'degraded' : !configured ? 'unconfigured' : callHealth.failures > 0 ? 'degraded' : callHealth.lastSuccessAt ? 'ok' : 'untested';
   const status = { provider: info.provider, model: info.model, available: configured && callHealth.failures === 0, state };
-  if (info.provider === 'local' && localLoadError) status.error = localLoadError.split('\n')[0];
-  if (callHealth.failures > 0) {
-    status.reason = classifyEmbeddingError(callHealth.lastError); // quota | auth | network | error
+  if (loadFailed) status.error = localLoadError.split('\n')[0];
+  if (loadFailed || callHealth.failures > 0) {
+    status.reason = loadFailed ? 'model-load' : classifyEmbeddingError(callHealth.lastError); // model-load | quota | auth | network | error
     status.failedCalls = callHealth.failures;
-    status.lastErrorAt = new Date(callHealth.lastErrorAt).toISOString();
+    if (callHealth.lastErrorAt) status.lastErrorAt = new Date(callHealth.lastErrorAt).toISOString();
   }
   if (callHealth.lastSuccessAt) status.lastSuccessAt = new Date(callHealth.lastSuccessAt).toISOString();
   return status;
