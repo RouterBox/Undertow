@@ -26,10 +26,15 @@ function mapCwdToProject(cwd) {
 // with either separator and no trailing separator, and one must end where a
 // path segment of the other ends, so /srv/work/app is not inside /srv/work/app2.
 // The folder above must itself be at least PROJECT_MIN_DEPTH segments deep: a
-// drive or share root, /home or a home directory is above many projects, not
-// one of them, so a shallower key matches only itself.
+// drive or share root, a folder directly under one, or /home is above many
+// projects, not one of them, so a shallower key matches only itself.
+// A home directory is above many projects too, at whatever depth it sits:
+// /home/name and /Users/name are two segments and fall under the depth rule,
+// but c:/users/name is three, so home directories are recognised by their
+// shape (HOME_DIR) and never count as the folder above.
 // Untagged and 'general' neurons belong to every project.
 const PROJECT_MIN_DEPTH = 3; // c:/work/app, /home/name/app
+const HOME_DIR = /^(?:[a-z]:)?\/(?:users|home)\/[^/]+$/; // on a projectPath(): lower case, '/' separators
 
 function isNeuronInProject(neuron, projectTag) {
   if (!projectTag) return true;
@@ -40,6 +45,7 @@ function isNeuronInProject(neuron, projectTag) {
   const b = projectPath(projectTag);
   if (a === b) return true;
   const [above, below] = a.length < b.length ? [a, b] : [b, a];
+  if (HOME_DIR.test(above)) return false;
   return above.split('/').filter(Boolean).length >= PROJECT_MIN_DEPTH && below.startsWith(above + '/');
 }
 

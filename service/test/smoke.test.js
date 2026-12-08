@@ -115,6 +115,9 @@ for (const [what, shallow, below] of [
   ['a share', '\\\\srv\\share', '\\\\srv\\share\\app'],
   ['/home', '/home', '/home/name/app'],
   ['a home directory', '/home/name', '/home/name/app'],
+  ['a Windows home directory (three segments)', 'c:\\users\\name', 'c:\\users\\name\\app'],
+  ['a Windows home directory, forward slashes and mixed case', 'C:/Users/NAME', 'c:/users/name/work/app'],
+  ['a macOS home directory', '/Users/name', '/Users/name/app'],
   ['a bare identifier', 'inventory', 'inventory/tools']
 ]) {
   test(`isNeuronInProject: ${what} matches itself, not what is below it`, () => {
