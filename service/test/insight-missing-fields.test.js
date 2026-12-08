@@ -73,6 +73,23 @@ test('an insight with no summary takes it from the first sentence of its body', 
   assert.deepEqual(h.at('error'), []);
 });
 
+// The first '.' followed by a space is not always the end of a sentence.
+for (const [body, summary] of [
+  ['1. Descale the kettle monthly. Use citric acid.', '1. Descale the kettle monthly.'],
+  ['Dr. Okafor measured the element at 96 degrees. It resets after a minute.', 'Dr. Okafor measured the element at 96 degrees.'],
+  ['e.g. a kettle left dry trips the cutout. It resets after a minute.', 'e.g. a kettle left dry trips the cutout.'],
+  ['- The cutout trips at 96 degrees, i.e. just under the boil. It resets.', 'The cutout trips at 96 degrees, i.e. just under the boil.'],
+  ['Version 3.0 fixed the cutout! It shipped in March.', 'Version 3.0 fixed the cutout!'],
+  ['No full stop in this body', 'No full stop in this body']
+]) {
+  test(`a derived summary is a whole sentence: "${body.slice(0, 24)}..."`, async () => {
+    const h = harness([{ name: 'Kettle cutout', node_type: 'insight', body }]);
+    await handleSummarize(h.deps);
+    assert.equal(h.creates.length, 1);
+    assert.equal(h.creates[0].flash, summary);
+  });
+}
+
 test('a derived summary is cut to 100 characters', async () => {
   const long = { name: 'Long one', node_type: 'insight', body: `${'word '.repeat(60)}end.` };
   const h = harness([long]);

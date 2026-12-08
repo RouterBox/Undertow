@@ -34,7 +34,8 @@ TRAIN OF THOUGHT:
 ALREADY IN MEMORY:
 - The injected flashes listed with the turn are memories you already hold. The agent read them, so its reply may repeat them or reason from them.
 - Never create an insight that restates, summarizes or lightly extends an injected flash. Saying a known thing again in new words is not new knowledge.
-- If the turn corrects an injected flash or adds a real new fact to it, return that under "updates" for that neuron, not as a new insight.
+- If the turn corrects an injected flash or adds a real new fact to it, return that under "updates" for that neuron, not as a new insight. existing_name must be the neuron's exact name, taken from the list of existing neurons given with the flashes.
+- If no such list is given, or you cannot tell which listed neuron the flash came from, do not guess a name: return the corrected knowledge as a new insight that also says what was wrong.
 - An insight is new only if it would still be worth keeping after you remove everything the flashes already say.
 
 PURSUIT DETECTION:
@@ -43,7 +44,7 @@ PURSUIT DETECTION:
 - If the agent used information from the flash without quoting it, that's still "pursued"
 
 CONNECTIONS:
-- A connection links a new insight to a neuron that already exists. The only neurons you know exist are the ones named in the injected flashes.
+- A connection links a new insight to a neuron that already exists. The only neurons you know exist are the ones in the list of existing neurons given with the flashes.
 - target_name must be that neuron's exact name. If you cannot give an exact name, leave connections empty. Never invent a name.
 - Most insights have no connections. That is correct.
 
@@ -132,32 +133,59 @@ Only include memories that are likely relevant to the working directory or recen
 
 const EXCERPT_MAX_CHARS = 6000;
 const EXCERPT_PROMPT_MAX_CHARS = 1000;
+const EXCERPT_START_SHARE = 0.25;
 
 // Read the current turn out of a Claude Code JSONL transcript: everything since
-// the last real user prompt. Returns { prompt, reply } where reply holds one item
+// the last prompt. Returns { prompt, reply, origin } where reply holds one item
 // per assistant text block ({ text }) or tool call ({ tool }), injected flash
-// blocks stripped, and origin: the turnOrigin Claude Code stamps on the latest
-// prompt line ('human', 'scheduled', 'task_notification', ...; null when absent).
+// blocks stripped, and origin is the turnOrigin Claude Code stamps on that
+// prompt line ('human', 'scheduled', 'task_notification', ...; null when absent),
+// at is when the turn began, in epoch milliseconds (null when unknown), and
+// atExact says whether at is the time of that same prompt line (see below).
 // Returns null when the text is not JSONL or holds no messages.
+//
+// What starts a turn: a user line with text that is not harness text. Harness
+// text (system reminders and the like) is isMeta and carries no turnOrigin. A
+// scheduled wakeup's prompt is isMeta too, but it carries a turnOrigin, and it
+// starts a turn like any other prompt: skipping it left the replies of every
+// turn since the last typed prompt in the current one.
+//
+// When the turn began (at) is a narrower question, because some user lines land
+// in the middle of a turn: a task notification, the output of a local command,
+// the mark left by an interrupt. Each resets the prompt and reply here as it
+// always has, but it may not be where the turn began, so at stays at the last
+// line that certainly was a prompt (MID_TURN_LINE says which lines are not)
+// and atExact is false.
+const MID_TURN_LINE = /^(?:\[Request interrupted|<local-command-stdout>|<local-command-stderr>)/;
+
 function parseTurn(raw) {
   let prompt = null;
   let reply = [];
   let origin = null;
+  let at = null;
+  let atExact = false;
   for (const line of String(raw || '').split('\n')) {
     if (!line.trim()) continue;
     let entry;
     try { entry = JSON.parse(line); } catch { continue; }
     // Only real conversation lines; other envelopes can carry a message too.
     if (!entry || (entry.type !== 'user' && entry.type !== 'assistant')) continue;
-    // Read before the isMeta skip: a scheduled wakeup's prompt line is isMeta.
-    if (entry.type === 'user' && !entry.isSidechain && typeof entry.turnOrigin === 'string') origin = entry.turnOrigin;
-    if (entry.isSidechain || entry.isMeta || entry.isCompactSummary) continue;
+    if (entry.isSidechain || entry.isCompactSummary) continue;
+    const hasOrigin = typeof entry.turnOrigin === 'string';
+    if (entry.isMeta && !(entry.type === 'user' && hasOrigin)) continue;
     const content = entry.message?.content;
     const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : [];
     if (entry.type === 'user') {
       // A user line holding only tool_result blocks is not a prompt.
       const text = stripUndertowInjections(blocks.filter(b => b?.type === 'text').map(b => b.text || '').join('\n')).trim();
-      if (text) { prompt = text; reply = []; }
+      if (text) {
+        prompt = text; reply = []; origin = hasOrigin ? entry.turnOrigin : null;
+        atExact = hasOrigin ? entry.turnOrigin !== 'task_notification' : !MID_TURN_LINE.test(text);
+        if (atExact) {
+          const ms = Date.parse(entry.timestamp);
+          at = Number.isFinite(ms) ? ms : null;
+        }
+      }
       continue;
     }
     for (const b of blocks) {
@@ -171,7 +199,14 @@ function parseTurn(raw) {
     }
   }
   if (prompt === null && reply.length === 0) return null;
-  return { prompt, reply, origin };
+  return { prompt, reply, origin, at, atExact };
+}
+
+// When the current turn began: { at, exact } as parseTurn gives them; at is
+// null when the transcript does not say.
+function turnStartedAt(raw) {
+  const turn = parseTurn(raw);
+  return turn && turn.prompt !== null ? { at: turn.at, exact: turn.atExact } : { at: null, exact: false };
 }
 
 // The end of a transcript, far enough back to hold the current turn: read in
@@ -200,8 +235,17 @@ function buildTranscriptExcerpt(raw, maxChars = EXCERPT_MAX_CHARS) {
   const head = turn.prompt === null ? '' : `User: ${turn.prompt.substring(0, EXCERPT_PROMPT_MAX_CHARS)}\n`;
   const body = turn.reply.map(r => (r.text !== undefined ? `Assistant: ${r.text}` : `[tool] ${r.tool}`)).join('\n');
   const room = Math.max(0, maxChars - head.length);
-  // When it must be cut, keep the END of the reply: that is where the answer is.
-  return head + (body.length > room ? body.slice(-room) : body);
+  if (body.length <= room) return head + body;
+  // When it must be cut, most of the room goes to the END of the reply: that is
+  // where the answer is. The START is kept too (a quarter of the room): a flash
+  // is injected with the prompt, so the reply often takes it up in its opening
+  // lines, and a long run of tool calls would otherwise push that out of the
+  // judge's sight. The size of the excerpt does not change.
+  const mark = '\n[... middle of the turn left out ...]\n';
+  const startRoom = Math.floor(room * EXCERPT_START_SHARE);
+  const endRoom = room - startRoom - mark.length;
+  if (endRoom <= 0) return head + body.slice(-room);
+  return head + body.slice(0, startRoom) + mark + body.slice(-endRoom);
 }
 
 // The assistant's own words in the current turn, as paragraphs (split on blank
@@ -221,8 +265,8 @@ function paragraphsOf(turn) {
 
 // The paragraphs the restatement check may use: only on a turn no person
 // started (a scheduled wakeup, a task notification). A person's turn that answers
-// by quoting a flashed memory overlaps the neuron too, and that is real use
-// (PR 49 review, 2026-11-27), so it gets [] and the check never runs. A
+// by quoting a flashed memory overlaps the neuron too, and that is real use,
+// so it gets [] and the check never runs. A
 // transcript with no turnOrigin also gets []: when unsure, keep the pursuit.
 function restatementParagraphs(raw) {
   const turn = parseTurn(raw);
@@ -279,11 +323,24 @@ function usableInsight(insight, log) {
 }
 
 // First sentence of a text, on one line, at most 100 characters.
+// A '.', '!' or '?' followed by a space ends the sentence, except where it does
+// not end one: after a list marker ("1." or "a." opening the text) or a
+// common abbreviation ("Dr.", "e.g."). Without that a body opening with one
+// gave a summary of "1.", "Dr." or "e.g.". A leading bullet is dropped.
+const NOT_SENTENCE_END = new Set(['mr', 'mrs', 'ms', 'dr', 'prof', 'vs', 'cf', 'etc', 'e.g', 'i.e', 'approx', 'fig']);
+
 function firstSentence(text) {
-  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  const t = String(text || '').replace(/\s+/g, ' ').trim().replace(/^(?:[-*•]\s+)+/, '');
   if (!t) return '';
-  const m = t.match(/^.*?[.!?](?=\s|$)/);
-  const s = m ? m[0] : t;
+  let s = t;
+  for (const m of t.matchAll(/[.!?](?=\s|$)/g)) {
+    const before = t.slice(0, m.index);
+    const word = before.split(' ').pop().toLowerCase();
+    const listMarker = !before.includes(' ') && /^(?:\d+|[a-z])$/.test(word);
+    if (m[0] === '.' && (listMarker || NOT_SENTENCE_END.has(word))) continue;
+    s = t.slice(0, m.index + 1);
+    break;
+  }
   return s.length > 100 ? `${s.slice(0, 97).trimEnd()}...` : s;
 }
 
@@ -293,7 +350,7 @@ function firstSentence(text) {
 // in the last ECHO_WINDOW_MS. Lexical only, so it works when embeddings do not:
 // the share of distinct content words (lexical.js tokenize, over name + summary
 // + body) the two have in common, out of the smaller set (overlap coefficient).
-// Measured on 73 labelled held insights (2026-11-25/26 reviews): the 35 echoes
+// Measured on 73 labelled held insights: the 35 echoes
 // scored 0.375-0.72, the 25 keep/rewrite insights at most 0.188. At 0.5 only
 // 22 of 35 echoes were caught; 0.40 catches 34 with no false skip and leaves a
 // wide gap above the highest new insight. At least ECHO_MIN_SHARED words in
@@ -344,20 +401,39 @@ async function recentlyInjected(session, runCypher, ns, log, at) {
   }
 }
 
-// Restatement check (re-flash investigation, 2026-11-27). The judge counts a
+// Restatement check. The judge counts a
 // turn that only restates an injected flash as pursuit, and pursuit rewards the
-// neuron, so a heartbeat session that repeats a flash back keeps it on top. Before
+// neuron, so a scheduled session that repeats a flash back keeps it on top. Before
 // an inferred pursuit is applied, the neuron is compared with each paragraph of
 // the assistant's own text in the turn using the held-insight echo check (echoOf,
 // ECHO_THRESHOLD): a paragraph that echoes the neuron means the pursuit is a
 // restatement, and it is withheld (neutral: neither pursued nor dismissed).
 // Only on a turn no person started (restatementParagraphs).
+//
+// The echo check alone scores against the smaller word set, which is right for
+// two memories but wrong here: a short paragraph that ACTS on a memory ("waited
+// for the second click before loading") shares most of its own few words with
+// the neuron and scored as a restatement. A restatement says the memory again,
+// so the paragraph must also hold most of the neuron's name and one-line summary:
+// at least RESTATEMENT_SUMMARY_SHARE of their distinct content words. (The
+// share was set on invented fixtures, not on labelled turns.) A neuron with no
+// words in its name and summary is checked by the echo alone.
 // Returns the best { neuron, score } match, or null.
+const RESTATEMENT_SUMMARY_SHARE = 0.6;
+
 function restatementOf(neuron, paragraphs) {
+  const summary = new Set(tokenize(`${neuron?.name || ''} ${neuron?.flash_summary || ''}`));
   let best = null;
   for (const p of paragraphs) {
     const hit = echoOf({ body: p }, [neuron]);
-    if (hit && (!best || hit.score > best.score)) best = hit;
+    if (!hit) continue;
+    if (summary.size) {
+      const words = new Set(tokenize(p));
+      let shared = 0;
+      for (const w of summary) if (words.has(w)) shared++;
+      if (shared / summary.size < RESTATEMENT_SUMMARY_SHARE) continue;
+    }
+    if (!best || hit.score > best.score) best = hit;
   }
   return best;
 }
@@ -402,6 +478,66 @@ function parseErrorShape(e) {
   return `${name} at position ${at ? at[1] : 'unknown'}`;
 }
 
+// For a turn whose model call is retried later: which version of each listed
+// neuron was live when the call first failed, as Map name -> uid. A
+// supersession puts a new neuron, with a new uid, under the name, so the uid
+// says which version it is. Read from the database and later compared with
+// the database (versionChanged), so no clock is involved. On a failed read the
+// map is empty, and no update of the retried turn can be shown to be safe.
+async function liveVersions({ runCypher, names, ns, log }) {
+  const versions = new Map();
+  if (!names.length) return versions;
+  try {
+    const rows = await runCypher(
+      `MATCH (n:Neuron) WHERE n.name IN $names AND ${nsPredicate('n')} AND n.superseded IS NULL
+       RETURN n.name AS name, n.uid AS uid`,
+      { names, ns }
+    );
+    for (const r of rows || []) versions.set(r.name, r.uid ?? null);
+  } catch (e) {
+    log('summarize', 'warn', `versions of the listed neurons could not be read for the retry: ${e.message}`);
+  }
+  return versions;
+}
+
+// True when the live neuron `name` is not the version recorded in `versions`:
+// it has another uid, no version of it was recorded, or it cannot be read now.
+// False when it is the same version, and when no live neuron has the name
+// (nothing would be overwritten; the update is then handled as unresolved).
+async function versionChanged({ runCypher, name, ns, versions, log }) {
+  try {
+    const rows = await runCypher(
+      `MATCH (n:Neuron {name: $name})
+       WHERE ${nsPredicate('n')} AND n.superseded IS NULL
+       RETURN n.uid AS uid LIMIT 1`,
+      { name, ns }
+    );
+    if (!rows?.length) return false;
+    return !versions.has(name) || versions.get(name) !== (rows[0].uid ?? null);
+  } catch (e) {
+    log('summarize', 'warn', `could not check whether a neuron changed since the turn: ${e.message}`);
+    return true;
+  }
+}
+
+// Which flash entries a Stop judges (see handleSummarize).
+const TURN_START_SLACK_MS = 5 * 1000;
+const UNDATED_TURN_WINDOW_MS = 10 * 60 * 1000;
+// At most this many neuron names are listed for the summarizer, each at most
+// this long.
+const MAX_FLASH_NEURON_NAMES = 40;
+const MAX_LISTED_NAME_CHARS = 120;
+// Corrections kept as new insights that a session remembers, to recognise the
+// same correction when it comes back (see the updates block in handleSummarize).
+const MAX_KEPT_CORRECTIONS = 20;
+
+// A neuron name that can be put on one line of the prompt and copied back
+// exactly.
+function listableName(n) {
+  return typeof n === 'string' && n.length > 0 && n.length <= MAX_LISTED_NAME_CHARS
+    && n === n.trim() && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(n);
+}
+
 async function handleSummarize({ req_body, session, runCypher, callAnthropic, embedNeuron, randomUUID, isDaemonEnabled, getDaemonConfig, wonder, spider, janitor, prowler, log, skipWonder = false, agentSession = false, holdUnknown = false, summarizeRetry = {} }) {
   const { session_id, transcript_path, cwd } = req_body;
   const stopAt = Date.now();
@@ -419,6 +555,8 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   // Read transcript if available
   let transcript = '';
   let paragraphs = [];
+  let startedAt = null;
+  let startExact = false;
   // Identity of this turn for the connection-failure retry (summarize-retry.js):
   // the session and the excerpt. Null when no transcript was read, since two
   // such turns cannot be told apart.
@@ -428,6 +566,7 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
       const raw = await readTurnText(transcript_path);
       transcript = buildTranscriptExcerpt(raw) ?? stripUndertowInjections(raw).slice(-2000);
       paragraphs = restatementParagraphs(raw);
+      ({ at: startedAt, exact: startExact } = turnStartedAt(raw));
       turnKey = createHash('sha1').update(`${session_id}\n${transcript}`).digest('hex');
     } catch {
       transcript = '[transcript unavailable]';
@@ -442,12 +581,56 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
     return;
   }
 
-  // Get recent pending flashes for pursuit detection. An entry is judged at one
-  // Stop only: once judged it stays in pendingFlashes (explicit feedback still looks
-  // it up) but is not sent or counted again.
-  const evaluated = session.pendingFlashes
-    .filter(f => !f.judged && !f.judging && Date.now() - f.turn < 10 * 60 * 1000);
+  // The flash entries to judge at this Stop: the ones injected in this turn. An
+  // entry is judged at one Stop only: once judged it stays in pendingFlashes
+  // (explicit feedback still looks it up) but is not sent or counted again.
+  //
+  // An entry belongs to the turn when it was injected at or after the turn's
+  // prompt (the time on the prompt line of the transcript; Impulse records the
+  // injection a moment before or after that line is written, hence the slack).
+  // An open entry from before the prompt is left over from an earlier turn: one
+  // that was interrupted, or whose model call or reply failed. This turn's reply
+  // says nothing about it, so it is closed with no verdict, neither pursued nor
+  // dismissed, rather than judged against the wrong reply. Explicit feedback on
+  // its neurons still applies.
+  // When the transcript gives no prompt time (no transcript, or not JSONL), the
+  // turn cannot be told apart: every open entry of the last 10 minutes is judged,
+  // as before.
+  // When the last prompt-like line may have landed in the middle of the turn (a
+  // task notification, local command output, an interrupt mark), the time used
+  // is that of the last certain prompt before it, so the turn's own entry is
+  // not mistaken for a left-over one. That prompt may be the start of an
+  // earlier turn, so the 10-minute limit applies as well; an entry that fails
+  // only that limit is left open, as before.
+  const open = session.pendingFlashes.filter(f => !f.judged && !f.judging);
+  let evaluated;
+  if (startedAt === null) {
+    evaluated = open.filter(f => Date.now() - f.turn < UNDATED_TURN_WINDOW_MS);
+  } else {
+    const sinceStart = open.filter(f => f.turn >= startedAt - TURN_START_SLACK_MS);
+    evaluated = startExact ? sinceStart : sinceStart.filter(f => Date.now() - f.turn < UNDATED_TURN_WINDOW_MS);
+    const leftOver = open.filter(f => !sinceStart.includes(f));
+    for (const entry of leftOver) entry.judged = true;
+    if (leftOver.length) {
+      log('summarize', 'info', `${leftOver.length} flash entr${leftOver.length === 1 ? 'y' : 'ies'} left over from an earlier turn: closed with no verdict`);
+    }
+  }
   const recentFlashes = evaluated.flatMap(f => f.flashes);
+  // The names of the neurons behind those flashes. An update is applied by exact
+  // neuron name, and most flash lines do not carry one, so the summarizer is
+  // given the names, but only of neurons that were shown: an entry that records
+  // the neuron of each flash (flashNeurons). An entry without that record holds
+  // only the candidates its flashes were written from, most of which never
+  // reached the session; a name picked from such a list could supersede a
+  // similar-sounding neuron that was right, so those names are not listed and,
+  // with no list, the prompt has the summarizer return a new insight instead.
+  // A name that could not be listed and copied back exactly (very long, or with
+  // a line break or other control character in it) is left out too.
+  // Not for an agent session, which makes no updates.
+  const flashNeuronNames = agentSession ? [] : [...new Set(evaluated
+    .filter(f => Array.isArray(f.flashNeurons))
+    .flatMap(f => f.flashNeurons)
+    .filter(listableName))].slice(0, MAX_FLASH_NEURON_NAMES);
 
   // Claim the entries before the await: Stops for one session can overlap, and a
   // second Stop must not send the same entries to the judge while this one waits.
@@ -461,6 +644,8 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   // turn's excerpt and this turn's flashes however late it runs; the claim on
   // the flash entries is held for the whole wait, so no later Stop judges them.
   let retried = false;
+  // Read when the model call first fails (liveVersions); null until then.
+  let versionsAtStop = null;
   try {
   const summarizeSystem = agentSession ? AGENT_SUMMARIZE_SYSTEM_PROMPT : SUMMARIZE_SYSTEM_PROMPT;
   const summarizePrompt = `Transcript excerpt (end of turn):
@@ -468,11 +653,23 @@ ${transcript}
 
 Flashes that were injected this turn:
 ${recentFlashes.length > 0 ? recentFlashes.join('\n') : '[none]'}
-
+${flashNeuronNames.length > 0 ? `
+Existing neurons these flashes show (exact names, for "updates" and "connections"):
+${flashNeuronNames.map(n => `- ${n}`).join('\n')}
+` : ''}
 Analyze this turn. Return JSON with insights, train_of_thought, and flash_results.`;
   const ask = async (maxTokens) => {
     const { result, attempts } = await callWithConnectionRetry(
-      () => callAnthropic(SUMMARIZE_MODEL, summarizeSystem, summarizePrompt, maxTokens, { throwOnConnectionError: true }),
+      async () => {
+        try {
+          return await callAnthropic(SUMMARIZE_MODEL, summarizeSystem, summarizePrompt, maxTokens, { throwOnConnectionError: true });
+        } catch (e) {
+          // The call may now be made again much later: note which version of
+          // each listed neuron is live at this moment, seconds after the Stop.
+          versionsAtStop ??= await liveVersions({ runCypher, names: flashNeuronNames, ns, log });
+          throw e;
+        }
+      },
       { key: turnKey, who, log, ...summarizeRetry }
     );
     if (attempts > 1) retried = true;
@@ -571,9 +768,41 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
       }).catch(e => log('error', 'warn', e.message));
     }
   }
-  if (!agentSession && !holdAll && parsed.updates?.length) {
+  //
+  // An update is applied only to a neuron whose name was listed for the
+  // summarizer (flashNeuronNames): any other name is a guess, and a guess that
+  // happens to match a live neuron must not replace it. An update may also name
+  // a listed neuron that is gone. Such an update is not dropped: its content
+  // is offered as a new insight under the name it gave and goes through the
+  // insight loop below, which says in one log line what became of each (counts
+  // only). Two checks keep a correction that comes back turn after turn, under
+  // a differently guessed name each time, from making a near-duplicate each
+  // time: the name must be free, and the content must not echo (echoOf, the
+  // held-insight comparison) an insight written earlier in this turn or a
+  // correction this session already kept. It is NOT compared with the neuron
+  // it corrects: a correction always overlaps that neuron, so that comparison
+  // would drop every correction.
+  const fromUpdates = new Set(); // the insights offered in place of an update
+  const updateFate = { kept: 0, nameTaken: 0, repeat: 0, unusable: 0, failed: 0 };
+  if (!agentSession && !holdAll && Array.isArray(parsed.updates) && parsed.updates.length) {
+    //
+    // A turn whose model call was retried is applied late, up to about 45
+    // minutes after its Stop. If the neuron an update names got a new version
+    // in the meantime, the late update holds the older knowledge and is not
+    // applied. The version live when the call first failed (versionsAtStop) is
+    // compared with the version live now, by uid. The update is also not
+    // applied when that cannot be established: no version was recorded for the
+    // name, or the read now fails. A name no live neuron has is not blocked
+    // here; nothing would be overwritten.
+    let stale = 0;
     for (const upd of parsed.updates) {
-      const superseded = await supersedeNeuron({
+      if (!upd || typeof upd !== 'object') continue;
+      if (retried && flashNeuronNames.includes(upd.existing_name)
+        && await versionChanged({ runCypher, name: upd.existing_name, ns, versions: versionsAtStop || new Map(), log })) {
+        stale++;
+        continue;
+      }
+      const superseded = flashNeuronNames.includes(upd.existing_name) && await supersedeNeuron({
         runCypher, callAnthropic, randomUUID, log,
         name: upd.existing_name, ns,
         flash: upd.flash_summary, body: upd.body,
@@ -585,7 +814,17 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
           detail: `reason: ${upd.reason || 'not specified'}`
         });
         embedNeuron(upd.existing_name, upd.flash_summary || '', ns).catch(e => log('error', 'warn', e.message));
+      } else {
+        const offered = {
+          name: upd.existing_name, node_type: 'fact',
+          flash_summary: upd.flash_summary, body: upd.body, event_date: upd.event_date
+        };
+        fromUpdates.add(offered);
+        parsed.insights = [...(Array.isArray(parsed.insights) ? parsed.insights : []), offered];
       }
+    }
+    if (stale) {
+      log('summarize', 'warn', `${stale} of ${parsed.updates.length} update(s) from a retried turn not applied: the neuron changed after the turn's Stop, or that could not be checked`);
     }
   }
 
@@ -595,6 +834,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // it (held.js). A session that declared its own namespace is already apart
   // from the live graph, so its insights stay in that namespace.
   const held = (agentSession && !ns) || holdAll;
+  const originKind = agentSession ? 'agent' : (holdUnknown ? 'unknown' : 'human');
   const insightNs = held ? HELD_NAMESPACE : ns;
   if (agentSession) {
     // Counted, not only logged: a turn where the model offered nothing is
@@ -605,12 +845,18 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   }
   if (parsed.insights?.length) {
     const injected = held ? await recentlyInjected(session, runCypher, ns, log, stopAt) : [];
+    const writtenThisTurn = [];
     for (const offered of parsed.insights) {
+      const fromUpdate = fromUpdates.has(offered);
       // One unusable insight, or one failed write, must not cost the turn its
       // other insights: each is handled on its own.
       try {
       const insight = usableInsight(offered, log);
-      if (!insight) continue;
+      if (!insight) { if (fromUpdate) updateFate.unusable++; continue; }
+      if (fromUpdate && echoOf(insight, [...writtenThisTurn, ...(session.keptCorrections || [])])) {
+        updateFate.repeat++;
+        continue;
+      }
       const kind = agentSession ? durableKind(insight) : null;
       if (agentSession && !kind) {
         countHeld('droppedNoKind');
@@ -631,7 +877,13 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
         `MATCH (n:Neuron {name: $name}) WHERE ${nsPredicate('n')}${held ? ' OR n.namespace = $held' : ''} RETURN n.name LIMIT 1`,
         held ? { name: insight.name, ns, held: HELD_NAMESPACE } : { name: insight.name, ns }
       );
-      if (existing.length > 0 && agentSession) countHeld('skippedNameTaken');
+      if (existing.length > 0 && (agentSession || held)) {
+        // Counted and logged, never named: an insight from an agent session or
+        // a turn of unknown origin that is not written must still leave a trace.
+        countHeld('skippedNameTaken');
+        log('summarize', 'info', `insight (${kind || 'unknown origin'}) not written: a neuron already has its name`);
+      }
+      if (existing.length > 0 && fromUpdate) updateFate.nameTaken++;
       if (existing.length === 0) {
         const uid = randomUUID();
         const eventDate = typeof insight.event_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(insight.event_date) ? insight.event_date : null;
@@ -651,8 +903,14 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
           type: agentSession ? nodeTypeForKind(kind) : coerceNodeType(insight.node_type, 'insight'),
           tier: insight.tier || 'T2_working', flash: insight.flash_summary,
           body: insight.body || '', project, ns: insightNs, eventDate,
-          originSession: session_id || null, originKind: agentSession ? 'agent' : (holdUnknown ? 'unknown' : 'human'), durableKind: kind
+          originSession: session_id || null, originKind, durableKind: kind
         });
+        const written = { name: insight.name, flash_summary: insight.flash_summary, body: insight.body || '' };
+        writtenThisTurn.push(written);
+        if (fromUpdate) {
+          updateFate.kept++;
+          session.keptCorrections = [...(session.keptCorrections || []), written].slice(-MAX_KEPT_CORRECTIONS);
+        }
         // A held insight of unknown origin keeps the connections it offered as
         // data: edges cannot cross into the live graph, so they are made when
         // the neuron is released (held.js). Nothing the turn offered is lost.
@@ -709,48 +967,69 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
         }
       }
       } catch (e) {
+        if (fromUpdate) updateFate.failed++;
         log('summarize', 'error', `insight not written: ${e.message}`);
       }
     }
   }
+  if (fromUpdates.size) {
+    const parts = [
+      [updateFate.kept, 'kept as new insight(s)'],
+      [updateFate.nameTaken, 'not written, a neuron already has the name given'],
+      [updateFate.repeat, 'not written, a repeat of an insight of this turn or of a correction already kept this session'],
+      [updateFate.unusable, 'not written, nothing usable in it'],
+      [updateFate.failed, 'not written, the write failed']
+    ].filter(([n]) => n > 0).map(([n, what]) => `${n} ${what}`);
+    log('summarize', 'warn', `${fromUpdates.size} of ${parsed.updates.length} update(s) not applied (the name given was not a listed neuron's, or no live neuron has it): ${parts.join('; ')}`);
+  }
 
-  // Record train of thought
+  // Record train of thought. A topic neuron is written to the session's own
+  // graph whoever the session is (it is a label, not knowledge, and is not
+  // held), so it records its origin the way an insight does: which session
+  // wrote it and what kind of session that was. The flash entries are already closed above and
+  // their outcomes are applied below, so a failed topic write must not end the
+  // turn here: it is logged and the rest of the turn goes on.
   if (parsed.train_of_thought?.length > 1) {
     const topics = parsed.train_of_thought;
-    for (let i = 0; i < topics.length - 1; i++) {
-      // Ensure topic neurons exist
-      for (const topic of [topics[i], topics[i + 1]]) {
-        const exists = await runCypher(
-          `MATCH (n:Neuron {name: $name}) WHERE ${nsPredicate('n')} RETURN n.name LIMIT 1`,
-          { name: topic, ns }
-        );
-        if (exists.length === 0) {
-          await runCypher(`
-              CREATE (n:Neuron {
-                uid: $uid, name: $name, node_type: 'topic', tier: 'T1_index',
-                flash_summary: $name, body: '',
-                source: 'conversation', decay_score: 50, base_score: 50,
-                times_surfaced: 0, times_pursued: 0, times_dismissed: 0,
-                created_at: datetime(), last_surfaced: datetime(),
-                project: $project, namespace: $ns
-              })
-            `, { name: topic, uid: randomUUID(), project, ns });
+    try {
+      for (let i = 0; i < topics.length - 1; i++) {
+        // Ensure topic neurons exist
+        for (const topic of [topics[i], topics[i + 1]]) {
+          const exists = await runCypher(
+            `MATCH (n:Neuron {name: $name}) WHERE ${nsPredicate('n')} RETURN n.name LIMIT 1`,
+            { name: topic, ns }
+          );
+          if (exists.length === 0) {
+            await runCypher(`
+                CREATE (n:Neuron {
+                  uid: $uid, name: $name, node_type: 'topic', tier: 'T1_index',
+                  flash_summary: $name, body: '',
+                  source: 'conversation', decay_score: 50, base_score: 50,
+                  times_surfaced: 0, times_pursued: 0, times_dismissed: 0,
+                  created_at: datetime(), last_surfaced: datetime(),
+                  project: $project, namespace: $ns,
+                  origin_session: $originSession, origin_kind: $originKind
+                })
+              `, { name: topic, uid: randomUUID(), project, ns, originSession: session_id || null, originKind });
+          }
         }
-      }
 
-      // Create temporal synapse
-      await runCypher(`
-          MATCH (a:Neuron {name: $src})
-          WHERE ${nsPredicate('a')}
-          MATCH (b:Neuron {name: $tgt})
-          WHERE ${nsPredicate('b')}
-          CREATE (a)-[:SYNAPSE {
-            weight: 0.5, edge_type: 'temporal',
-            context: 'Train of thought progression', created_at: datetime()
-          }]->(b)
-        `, { src: topics[i], tgt: topics[i + 1], ns }).catch(e => log('error', 'warn', e.message));
+        // Create temporal synapse
+        await runCypher(`
+            MATCH (a:Neuron {name: $src})
+            WHERE ${nsPredicate('a')}
+            MATCH (b:Neuron {name: $tgt})
+            WHERE ${nsPredicate('b')}
+            CREATE (a)-[:SYNAPSE {
+              weight: 0.5, edge_type: 'temporal',
+              context: 'Train of thought progression', created_at: datetime()
+            }]->(b)
+          `, { src: topics[i], tgt: topics[i + 1], ns }).catch(e => log('error', 'warn', e.message));
+      }
+      log('summarize', 'info', `train: ${topics.join(' → ')}`);
+    } catch (e) {
+      log('summarize', 'error', `train of thought not fully written: ${e.message}`);
     }
-    log('summarize', 'info', `train: ${topics.join(' → ')}`);
   }
 
   // Explicit feedback (POST /undertow/feedback) is ground truth and overrides Sonnet's
@@ -1088,7 +1367,7 @@ async function handleRehydrate({ req_body, session, runCypher, log }) {
 }
 
 // Stop-hook entry that applies turn habituation: a habituated turn is a
-// heartbeat, so no daemon takes a turn there. 'repeat' skips everything;
+// routine repeat, so no daemon takes a turn there. 'repeat' skips everything;
 // 'plumbing' skips only Wonder's prepare (task notifications often carry real
 // work, so Dreamer/Spider/Janitor/Prowler still run - deliberate carve-out).
 async function summarizeForTurn(deps, keeper) {
@@ -1101,7 +1380,8 @@ async function summarizeForTurn(deps, keeper) {
   }
   // Who is on the other end decides what Dreamer may write (see held.js). The
   // rosters are asked first (the Stop response is already sent), so a session a
-  // launcher lists is known as an agent before it is classed. With the Keeper's
+  // roster lists is known as an agent before it is classed. (A roster is a
+  // configured URL that lists the automated agent sessions now running.) With the Keeper's
   // agentInsights on, an agent session is summarized like a person's.
   // When a roster did not answer and nothing else says who the session is, the
   // session may be a person's: the turn is summarized by the ordinary prompt and
@@ -1118,7 +1398,7 @@ async function summarizeForTurn(deps, keeper) {
     else if (roster === 'unknown' && who.why !== 'declared') {
       holdUnknown = true;
       countHeld('heldOnUnknownTurns');
-      deps.log('keeper', 'info', `a launcher roster did not answer: turn of ${String(sid).slice(0, 8)} is held as unknown`);
+      deps.log('keeper', 'info', `a roster did not answer: turn of ${String(sid).slice(0, 8)} is held as unknown`);
     }
   }
   await handleSummarize({ ...deps, skipWonder: reason === 'plumbing', agentSession, holdUnknown });
