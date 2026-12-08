@@ -183,3 +183,25 @@ test('a task-notification turn that restates the flash is withheld like a schedu
   assert.equal(h.count(PURSUE_RE), 0);
   assert.ok(h.logs.some(l => /^pursuit withheld: restatement of /.test(l[2])));
 });
+
+// A short paragraph that acts on the memory shares most of its own few words
+// with the neuron (5 of 8), which is over the echo thresholds, but it holds
+// under half of the neuron's name and summary: it is use, not a restatement.
+const ACTED_ON = 'Waited for the second click on the oven thermostat before loading the loaves.';
+// A restatement that is as short: the summary said again.
+const SHORT_RESTATED = 'The bread oven thermostat overshoots by 15 degrees on preheat; wait for the second click.';
+
+test('restatementOf: a short paragraph that acts on the memory is not a restatement; a short one that repeats it is', () => {
+  assert.equal(restatementOf(NEURON, [ACTED_ON]), null);
+  assert.ok(restatementOf(NEURON, [SHORT_RESTATED]));
+  assert.ok(restatementOf(NEURON, [ACTED_ON, RESTATED]), 'a restating paragraph beside it is still found');
+  // With no name or summary to compare, the echo check decides alone.
+  assert.ok(restatementOf({ body: NEURON.body }, [NEURON.body]));
+});
+
+test('a scheduled turn whose short reply acts on the memory counts as pursuit', async () => {
+  const h = harness({ transcript: transcriptFile(ACTED_ON) });
+  await handleSummarize(h.deps);
+  assert.equal(h.count(PURSUE_RE), 1);
+  assert.ok(!h.logs.some(l => /restatement/.test(l[2])));
+});

@@ -358,12 +358,31 @@ async function recentlyInjected(session, runCypher, ns, log, at) {
 // ECHO_THRESHOLD): a paragraph that echoes the neuron means the pursuit is a
 // restatement, and it is withheld (neutral: neither pursued nor dismissed).
 // Only on a turn no person started (restatementParagraphs).
+//
+// The echo check alone scores against the smaller word set, which is right for
+// two memories but wrong here: a short paragraph that ACTS on a memory ("waited
+// for the second click before loading") shares most of its own few words with
+// the neuron and scored as a restatement. A restatement says the memory again,
+// so the paragraph must also hold most of the neuron's name and one-line summary:
+// at least RESTATEMENT_SUMMARY_SHARE of their distinct content words. (The
+// share was set on invented fixtures, not on labelled turns.) A neuron with no
+// words in its name and summary is checked by the echo alone.
 // Returns the best { neuron, score } match, or null.
+const RESTATEMENT_SUMMARY_SHARE = 0.6;
+
 function restatementOf(neuron, paragraphs) {
+  const summary = new Set(tokenize(`${neuron?.name || ''} ${neuron?.flash_summary || ''}`));
   let best = null;
   for (const p of paragraphs) {
     const hit = echoOf({ body: p }, [neuron]);
-    if (hit && (!best || hit.score > best.score)) best = hit;
+    if (!hit) continue;
+    if (summary.size) {
+      const words = new Set(tokenize(p));
+      let shared = 0;
+      for (const w of summary) if (words.has(w)) shared++;
+      if (shared / summary.size < RESTATEMENT_SUMMARY_SHARE) continue;
+    }
+    if (!best || hit.score > best.score) best = hit;
   }
   return best;
 }
