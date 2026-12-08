@@ -48,18 +48,25 @@ function isResearchWorthy(prompt) {
   return true;
 }
 
-// Swarm-internal lexicon: names that only mean something inside one
-// deployment (agent nicknames, chat rooms, private project names). A topic
-// mentioning one is conversation about the local setup itself — the open web
-// has no context for it, and research on it comes back about an unrelated
-// subject that shares the name. Empty by default; list your own terms in
-// daemon-config.json → prowler.swarmLexicon (case-insensitive substrings).
-function isSwarmInternal(text, lexicon) {
+// Private terms: words that must never be sent to a web search, such as
+// internal project, product or host names. The open web has no context for
+// them, so research comes back about an unrelated subject that shares the
+// name, and the term itself leaves the machine. Empty by default; list your
+// own in the daemon config under prowler.privateTerms (case-insensitive
+// substrings).
+function privateTerms(daemonConfig) {
+  // swarmLexicon is the earlier name of the same list and is still read.
+  return [daemonConfig?.privateTerms, daemonConfig?.swarmLexicon]
+    .flatMap(list => (Array.isArray(list) ? list : []))
+    .map(term => String(term).toLowerCase())
+    .filter(Boolean);
+}
+
+function isPrivateTopic(text, terms) {
   const t = String(text || '').toLowerCase();
   // A bare PR/issue number is always about one of our own repos
   if (/\b(pr|pull request|issue)\s*#?\d+\b/i.test(t)) return true;
-  if (!Array.isArray(lexicon)) return false;
-  return lexicon.some(term => t.includes(String(term).toLowerCase()));
+  return terms.some(term => t.includes(term));
 }
 
 // Detect if a topic string is a genuine researchable concept vs conversation metadata
@@ -105,9 +112,9 @@ export default {
     // Strict gate: only fire on genuinely research-worthy prompts
     if (!isResearchWorthy(prompt)) return [];
 
-    // Swarm-internal turns never go to the web
-    if (isSwarmInternal(prompt, daemonConfig.swarmLexicon)) {
-      log('research', 'info', 'brave skipped: swarm-internal prompt');
+    // A prompt that names a private term never goes to the web
+    if (isPrivateTopic(prompt, privateTerms(daemonConfig))) {
+      log('research', 'info', 'brave skipped: prompt names a private term');
       return [];
     }
 
@@ -148,12 +155,12 @@ export default {
     if (!perplexityKey) return { neurons: 0 };
     if (!topics || topics.length === 0) return { neurons: 0 };
 
-    // Filter to genuinely researchable topics that aren't about the swarm itself
-    const researchable = topics.filter(t =>
-      isResearchableTopic(t) && !isSwarmInternal(t, daemonConfig.swarmLexicon));
-    const swarmSkipped = topics.filter(t => isResearchableTopic(t) && isSwarmInternal(t, daemonConfig.swarmLexicon)).length;
-    if (swarmSkipped > 0) {
-      log('research', 'info', `deep research: ${swarmSkipped} swarm-internal topics skipped`);
+    // Filter to genuinely researchable topics that name no private term
+    const terms = privateTerms(daemonConfig);
+    const researchable = topics.filter(t => isResearchableTopic(t) && !isPrivateTopic(t, terms));
+    const privateSkipped = topics.filter(t => isResearchableTopic(t) && isPrivateTopic(t, terms)).length;
+    if (privateSkipped > 0) {
+      log('research', 'info', `deep research: ${privateSkipped} topics skipped (private term)`);
     }
     if (researchable.length === 0) {
       log('research', 'info', `deep research: 0 researchable topics from ${topics.length} candidates`);
