@@ -746,6 +746,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // it (held.js). A session that declared its own namespace is already apart
   // from the live graph, so its insights stay in that namespace.
   const held = (agentSession && !ns) || holdAll;
+  const originKind = agentSession ? 'agent' : (holdUnknown ? 'unknown' : 'human');
   const insightNs = held ? HELD_NAMESPACE : ns;
   if (agentSession) {
     // Counted, not only logged: a turn where the model offered nothing is
@@ -782,7 +783,12 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
         `MATCH (n:Neuron {name: $name}) WHERE ${nsPredicate('n')}${held ? ' OR n.namespace = $held' : ''} RETURN n.name LIMIT 1`,
         held ? { name: insight.name, ns, held: HELD_NAMESPACE } : { name: insight.name, ns }
       );
-      if (existing.length > 0 && agentSession) countHeld('skippedNameTaken');
+      if (existing.length > 0 && (agentSession || held)) {
+        // Counted and logged, never named: an insight from an agent session or
+        // a turn of unknown origin that is not written must still leave a trace.
+        countHeld('skippedNameTaken');
+        log('summarize', 'info', `insight (${kind || 'unknown origin'}) not written: a neuron already has its name`);
+      }
       if (existing.length === 0) {
         const uid = randomUUID();
         const eventDate = typeof insight.event_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(insight.event_date) ? insight.event_date : null;
@@ -802,7 +808,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
           type: agentSession ? nodeTypeForKind(kind) : coerceNodeType(insight.node_type, 'insight'),
           tier: insight.tier || 'T2_working', flash: insight.flash_summary,
           body: insight.body || '', project, ns: insightNs, eventDate,
-          originSession: session_id || null, originKind: agentSession ? 'agent' : (holdUnknown ? 'unknown' : 'human'), durableKind: kind
+          originSession: session_id || null, originKind, durableKind: kind
         });
         // A held insight of unknown origin keeps the connections it offered as
         // data: edges cannot cross into the live graph, so they are made when
@@ -865,7 +871,10 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
     }
   }
 
-  // Record train of thought. The flash entries are already closed above and
+  // Record train of thought. A topic neuron is written to the session's own
+  // graph whoever the session is (it is a label, not knowledge, and is not
+  // held), so it records its origin the way an insight does: which session
+  // wrote it and what kind of session that was. The flash entries are already closed above and
   // their outcomes are applied below, so a failed topic write must not end the
   // turn here: it is logged and the rest of the turn goes on.
   if (parsed.train_of_thought?.length > 1) {
@@ -886,9 +895,10 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
                   source: 'conversation', decay_score: 50, base_score: 50,
                   times_surfaced: 0, times_pursued: 0, times_dismissed: 0,
                   created_at: datetime(), last_surfaced: datetime(),
-                  project: $project, namespace: $ns
+                  project: $project, namespace: $ns,
+                  origin_session: $originSession, origin_kind: $originKind
                 })
-              `, { name: topic, uid: randomUUID(), project, ns });
+              `, { name: topic, uid: randomUUID(), project, ns, originSession: session_id || null, originKind });
           }
         }
 
