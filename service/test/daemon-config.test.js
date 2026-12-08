@@ -9,6 +9,8 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'fs
 import { tmpdir } from 'os';
 import { join } from 'path';
 
+import keeper from '../daemons/keeper.js';
+import { resetRosterCache } from '../agent-roster.js';
 import { loadConfig, saveDaemonConfig, mergeConfig, getDaemonConfig, isDaemonEnabled, DEFAULT_CONFIG_PATH, LOCAL_CONFIG_PATH } from '../daemons/loader.js';
 
 const DEFAULTS = {
@@ -145,4 +147,21 @@ test('the shipped defaults file parses, holds no dead keys, and a test run has n
   assert.deepEqual(shipped.daemons.keeper.agentCwdPatterns, []);
   const c = await loadConfig();
   assert.deepEqual(c.daemons.wonder, shipped.daemons.wonder);
+});
+
+test('the shipped defaults, as merged, leave agent sessions off and count every roster entry whatever its kind', async () => {
+  const c = await loadConfig({ defaultPath: DEFAULT_CONFIG_PATH, localPath: null });
+  const k = c.daemons.keeper;
+  assert.deepEqual([k.agentRosters, k.agentRosterKinds, k.agentCwdPatterns], [[], [], []]);
+  // The Keeper on that merged config, plus a roster: an entry of any kind is an agent session.
+  resetRosterCache();
+  keeper.init({ daemonConfig: { ...k, agentRosters: ['http://roster.test/'] } });
+  try {
+    const fetchImpl = async () => ({ ok: true, json: async () => ({ sessions: [{ session_id: 'agent-1', kind: 'ci' }] }) });
+    assert.equal(await keeper.askRoster('agent-1', fetchImpl), 'agent');
+    assert.equal(keeper.isAgentSession('agent-1').agent, true);
+  } finally {
+    resetRosterCache();
+    keeper.init({ daemonConfig: {} });
+  }
 });

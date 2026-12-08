@@ -47,7 +47,7 @@
       "habituationMaxPrompts": 30,
       "cwdRules": [],
       "agentRosters": [],
-      "agentRosterKinds": ["spawned"],
+      "agentRosterKinds": [],
       "agentCwdPatterns": [],
       "agentInsights": false,
       "agentIngest": false
