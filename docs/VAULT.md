@@ -22,17 +22,23 @@ curl -X POST http://localhost:3030/undertow/ingest-vault \
 
 ## 2. Watch a folder (hot, ongoing)
 
-`daemon-config.json`:
+In your own `service/daemon-config.json` (the local settings file; create it
+if it does not exist):
 
 ```json
-"vaultwatch": {
-  "enabled": true,
-  "watches": [ { "dir": "C:/notes", "namespace": null, "project": "notes" } ],
-  "debounceMs": 2000
+{
+  "daemons": {
+    "vaultwatch": {
+      "enabled": true,
+      "watches": [ { "dir": "C:/notes", "namespace": null, "project": "notes" } ],
+      "debounceMs": 2000
+    }
+  }
 }
 ```
 
-The vaultwatch daemon starts with the service, watches recursively, debounces
+The watchers are set up once, when the service starts, so restart it after
+changing this. The vaultwatch daemon starts with the service, watches recursively, debounces
 rapid saves, and re-imports only what actually changed (hash check). Edits
 supersede; new notes create; deletions are left alone (memory persists).
 

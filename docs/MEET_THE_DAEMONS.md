@@ -72,9 +72,9 @@ Spider sees what nobody else can: the connections that should exist but don't. I
 
 Spider also computes the graph's vital signs -- PageRank for importance, betweenness centrality for bridge nodes, community detection for topic clusters. These scores live on every neuron, making the whole graph smarter for every search that follows.
 
-And when memories rot -- when a neuron has fully decayed, was never pursued, and connects to nothing important -- Spider eats it. The hungry spider prunes the dead wood so the living graph can grow.
+And when memories rot -- when an archive-tier neuron has been shown again and again, dismissed, never pursued, and nothing links to it -- Spider can wrap it up and set it aside. Nothing is eaten: a pruned neuron is renamed and hidden from recall, keeps its content, and can be restored. This is off unless you switch it on.
 
-**Type:** Downstream | **Trigger:** Session end | **Prunes:** Only when `spider.pruneEnabled` is set (off by default)
+**Type:** Downstream | **Trigger:** Session end | **Prunes:** Only when `spider.pruneUnusedNeurons` is `true` (off by default; see "Pruning" in the README)
 
 ---
 
@@ -100,7 +100,7 @@ Prowler is selective. It doesn't search every prompt -- only genuinely research-
 
 Janitor is the most underappreciated daemon. It arrives after every turn, tiny broom-claws clicking, and inspects every neuron for quality. Self-referential tags where the name equals the summary? Swept away. Action labels like "PostToolUse hook fired"? Gone. Empty-body neurons with no substance? Cleaned.
 
-Janitor is tougher than Spider. Spider prunes by decay scores -- neurons that faded naturally. Janitor prunes by *content quality* -- neurons that were born garbage regardless of their score. Together, they keep the graph honest.
+Janitor is tougher than Spider. Spider prunes by use -- neurons that were shown and never taken up, and only when asked to. Janitor prunes by *content quality* -- neurons that were born garbage regardless of their score. Together, they keep the graph honest.
 
 **Type:** Downstream | **Trigger:** Session end | **Patterns:** Self-referential, action labels, metadata, garbage research
 

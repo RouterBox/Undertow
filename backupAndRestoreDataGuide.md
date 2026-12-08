@@ -239,7 +239,10 @@ the container with that env var.
 ## When to back up
 
 - **Before any volume swap** (Path A or B) — non-negotiable.
-- **Before setting `spider.pruneEnabled` to `true`** — pruning deletes neurons for good.
+- **Before setting `spider.pruneUnusedNeurons` to `true`** — pruning archives
+  neurons instead of deleting them (they are renamed, hidden from recall, and
+  can be restored: see "Pruning" in `README.md`), but it changes up to 10
+  neurons on every Spider run.
 - **Before upgrading** Neo4j or APOC versions.
 - **Before running large bulk operations** (historical ingestion, the
   Janitor in non-dryRun mode, manual Cypher you're not confident in).
@@ -255,7 +258,12 @@ machine, also reproduce:
 
 - The Docker volume creation (`docker run ... -v neo4j_data:/data ...`).
 - The service `.env` (API keys, NEO4J_PASS).
-- The `daemon-config.json` toggles, if you've customized them.
+- Your own daemon settings, if you have any: `service/daemon-config.json`.
+  It is not tracked in git, so a fresh clone does not have it.
+- The files the service keeps beside it, also untracked, if you want their
+  state to carry over: `service/keeper-ledger.json` (session tiers),
+  `service/vault-ledger.json` (vault import hashes), `service/.undertow-enabled`
+  and `service/.undertow-flashmode` (the on/off toggle and the flash mode).
 - The hook configuration in `~/.claude/settings.json`.
 
 The repo has all of these as code or example files. The graph is the only

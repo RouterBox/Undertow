@@ -81,11 +81,23 @@ A flash looks like this in your agent's context:
 ~ You discussed this same architecture problem three weeks ago — the decision was to use CQRS
 ```
 
+In the default mode (`haiku`) a flash is free text, so the model is also asked which candidate memories each flash draws on. At most three are recorded per flash. Those are the neurons counted as shown, judged when the turn ends, kept out of the same session for the re-flash window (below), and offered to the turn's summary as the neurons a correction may supersede. A flash for which the model names no source is still injected; no neuron is counted, judged or suppressed for it.
+
+**Not shown twice.** A neuron injected into a session is not injected into that session again for `impulse.reflashWindowHours` (default 6; `0` turns this off). A compaction resets it, and an explicit `undertow_query` tool call is always answered in full. In `both` mode a neuron shown only as a raw line is not written as a raw line again within the window but can still become the source of a flash; it is then counted as shown, and judged, a second time.
+
+**Project match.** The session's working directory is its project key. A neuron tagged with the same folder, a folder above it or a folder below it belongs to the project, provided the upper folder is at least three path segments deep (`/srv/work/app`, `c:/work/app`) and is not a home directory (`/home/<name>`, `/Users/<name>`, `<drive>:/Users/<name>`). A shallower key such as `/srv/app` matches only itself. Neurons with no project tag, or tagged `general`, belong to every project.
+
 ### Ingestion (Automatic Memory Creation)
 Undertow watches your conversation through Claude Code hooks. After each tool use, Haiku evaluates whether something worth remembering happened — a decision, an insight, a breakthrough. If so, it creates a "neuron" in the graph and connects it to related neurons. Most events are noise and get skipped. The graph grows selectively.
 
 ### Feedback Loop (Self-Tuning)
 When Undertow flashes a memory and your agent references it in its response, that's a **pursuit** — the memory proved useful. If the agent ignores the flash, that's a **dismissal**. Pursued memories get stronger. Dismissed memories fade. Over time, Undertow learns what's useful for *you*.
+
+Known limits of the turn judgement:
+
+- A task notification that arrives in an idle session and starts a turn is read as arriving in the middle of one. A flash left unjudged by the turn before it can then be judged against the new turn's reply, if it was injected in the last 10 minutes.
+- When a correction cannot be applied to a neuron by name and is kept as a new insight, a second, different correction of the same fact later in the session shares most of its words with the first and is not written.
+- In `both` mode each raw line is judged like a flash, and a neuron can be counted as shown twice in a session (see "Not shown twice" above).
 
 ### Decay (Forgetting)
 Old, untouched memories naturally decay. T1 memories (core identity, preferences) decay slowly (~139 day half-life). T3 archive memories decay quickly (~14 days). Pursuit resets the clock. This prevents graph bloat and keeps flashes relevant.
@@ -160,7 +172,7 @@ Undertow is a swarm of 8 named daemons, each with a role. Full portraits and lor
   </tr>
 </table>
 
-Every daemon is a pluggable module in `service/daemons/`, toggleable via `daemon-config.json` or REST API. The graph is a data lake; daemons are actors reading from and writing to it.
+Every daemon is a pluggable module in `service/daemons/`, switched on or off in `service/daemon-config.json` or with `POST /undertow/daemon-config/:daemon` (see [Daemon settings](#daemon-settings)). The graph is a data lake; daemons are actors reading from and writing to it.
 
 ---
 
@@ -237,7 +249,7 @@ With `EMBEDDINGS_PROVIDER=local`, embeddings run in-process via transformers.js 
 | `EMBEDDINGS_OFFLINE` | `false` | `true` = never download; load only from `EMBEDDINGS_MODEL_DIR`. |
 | `EMBEDDINGS_REMOTE_HOST` | Hugging Face Hub | Download from a mirror instead, e.g. `https://your-mirror.example/`. |
 
-The model loads at startup. If it can't be loaded (no network access to the model host, missing files in offline mode), the service logs one `LOCAL EMBEDDINGS UNAVAILABLE` error naming the model dir and expected files, and `/health` reports `embeddings.available: false`.
+The model loads at startup. If it can't be loaded (no network access to the model host, missing files in offline mode), the service logs one `LOCAL EMBEDDINGS UNAVAILABLE` error naming the model dir and expected files, and `/health` answers `degraded` with `embeddings.state: "degraded"`, `embeddings.reason: "model-load"` and `embeddings.available: false`. The load is tried again on the first embedding call that comes at least 10 minutes after the failure, so a cause that goes away needs no restart; calls in between get no embedding.
 
 ### MCP endpoint
 
@@ -249,7 +261,7 @@ claude mcp add --transport http undertow http://127.0.0.1:3030/mcp
 
 Twelve tools: `undertow_health_check`, `undertow_query`, `undertow_chase`, `undertow_stats`, `undertow_patterns`, `undertow_correct`, `undertow_ingest`, `undertow_spider`, `undertow_logs`, `undertow_neighbors`, `undertow_feedback`, `undertow_held`. Each returns the route's JSON plus `http_status`, flagged `isError` on non-2xx. The first eleven keep the names of the standalone `undertow-mcp` 1.1.0 stdio server, so this endpoint can replace it — except that the mutating tools are off by default (see `UNDERTOW_MCP_ALLOW_MUTATIONS` below). `undertow_held` lists the neurons held from agent sessions (see [docs/KEEPER.md](docs/KEEPER.md)).
 
-A Keeper cwd rule can only be applied to a tool call if the client says which folder its session runs in: add the request header `X-Undertow-Cwd: <folder>` to the MCP entry.
+A Keeper cwd rule can only be applied to a tool call if the client says which folder its session runs in: add the request header `X-Undertow-Cwd: <folder>` to the MCP entry. This matters for the `off` tier. A tool call from an excluded folder or session is refused only when it carries that header, a `cwd` argument (`undertow_query`), or the session's real `session_id`. `undertow_stats`, `undertow_patterns`, `undertow_logs`, `undertow_health_check` and `undertow_correct` take no session id, so through an MCP entry without the header a session in an excluded folder can still read memory. Where that must not happen, give the folder no Undertow MCP entry, or set `UNDERTOW_API_TOKEN` and keep the token away from it (the token closes `/mcp`; the plain read-only GET routes stay open). More in [docs/KEEPER.md](docs/KEEPER.md).
 
 ### Network and access
 
@@ -271,26 +283,94 @@ claude mcp add --transport http undertow http://127.0.0.1:3030/mcp --header "Aut
 |---|---|---|
 | `UNDERTOW_LOG_DIR` | `service/logs` | Directory for the daily log files (`undertow-YYYY-MM-DD.log`). The flash monitor reads the same variable. |
 | `UNDERTOW_KEEPER_LEDGER` | `service/keeper-ledger.json` | File the Keeper persists its session ledger to. |
+| `UNDERTOW_DAEMON_CONFIG` | `service/daemon-config.json` | Path of this install's own daemon settings file (see [Daemon settings](#daemon-settings)). |
 | `UNDERTOW_DEFAULT_TIER` | — | Tier (`conscious`, `observer`, `drone` or `off`) for a session that declares none and matches no cwd rule. Unset, such a session starts as a candidate and earns `conscious` by behaviour. See [docs/KEEPER.md](docs/KEEPER.md). |
 
-`npm test` points the first two at a temporary directory so a test run never writes into a live install; leave them unset in `service/.env` unless you want the files somewhere else.
+`npm test` points the first two at a temporary directory, and reads no local daemon settings file unless the third is set, so a test run never reads or writes a live install's files; leave them unset in `service/.env` unless you want the files somewhere else.
 
 ### Daemon settings
 
-`service/daemon-config.json` holds the per-daemon settings and is read when the service starts. The less obvious keys:
+Per-daemon settings come from two files, merged when they are loaded:
+
+- `service/daemon-config.default.json` holds the shipped defaults. It is tracked in git and the service never writes it. Do not edit it: an update replaces it.
+- `service/daemon-config.json` holds this install's own settings. It is not tracked (it is in `service/.gitignore`), it is optional, and it needs only the keys that differ from the defaults. `UNDERTOW_DAEMON_CONFIG` in the service's environment gives it another path.
+
+```json
+{
+  "daemons": {
+    "impulse": { "reflashWindowHours": 12 },
+    "keeper": { "cwdRules": [{ "pattern": "ci-runner", "tier": "drone" }] }
+  }
+}
+```
+
+The local file overrides the defaults key by key inside each `daemons.<name>` block and inside `global`. The merge is one level deep: a value that is itself a list or an object (`keeper.cwdRules`, `gobble.skipCommandPatterns`) replaces the default whole, so to change one entry of a list, write the whole list. Any other top-level key (`reservedNamespaces`) is taken whole from the local file when it is there.
+
+`GET /undertow/daemon-config` reads both files again and returns the merged result. `POST /undertow/daemon-config/:daemon` with a JSON object writes those keys into the local file (creating it if needed) and reloads. Most daemons look their settings up each time they run, so a change made through either route applies from the next run with no restart; a file edited by hand applies at the next start, or after the next `GET`. Read only at startup, so a restart is needed: everything under `keeper`, `reservedNamespaces`, and `vaultwatch`.
+
+**The `POST` route can change any daemon setting, including switching pruning on. It asks for no credentials unless `UNDERTOW_API_TOKEN` is set** (see [Network and access](#network-and-access)).
+
+When a file cannot be used, the service says so in its log at every start:
+
+- Defaults file missing, not valid JSON, or without a `daemons` object: an error line `DAEMON DEFAULTS NOT LOADED`. Every daemon runs on the defaults in its own code, each switched on or off as the shipped file has it, and the local file still applies on top. Restore it with `git checkout -- service/daemon-config.default.json`.
+- One daemon's block in the defaults file is not an object: `DAEMON DEFAULTS DAMAGED`, and only that daemon falls back to the defaults in its code.
+- Local file not valid JSON: a warning, the whole file is ignored and the defaults apply. A `POST` is refused until the file is fixed or removed, so a broken file is never overwritten.
+- A block of the local file that is not an object: a warning, and that block is ignored.
+
+The less obvious keys:
 
 | Setting | Default | Effect |
 |---|---|---|
-| `impulse.reflashWindowHours` | `6` | A neuron already injected into a session is not injected into that session again for this many hours (a compaction resets it). `0` turns the suppression off. An explicit `undertow_query` tool call is always answered in full. |
-| `spider.pruneEnabled` | `false` | `true` lets Spider **delete** neurons: up to 10 per run that are in `T3_archive`, were surfaced at least once and never pursued, score below `spider.pruneThreshold` (5), are older than `spider.pruneMinAge` days (30) and have fewer than 3 connections. Deletion is permanent; back up first ([backupAndRestoreDataGuide.md](backupAndRestoreDataGuide.md)). |
-| `spider.minIntervalSeconds` | `300` | Minimum pause between two Spider runs started by the Stop hook, per namespace. A run is also skipped while the previous one is still going. |
+| `impulse.reflashWindowHours` | `6` | A neuron already injected into a session is not injected into that session again for this many hours (a compaction resets it). `0` turns the suppression off. An explicit `undertow_query` tool call is always answered in full. In `haiku` mode a neuron counts as injected only when the model named it as a source of a flash (at most three per flash). |
+| `spider.pruneUnusedNeurons` | `false` | `true` lets Spider archive neurons that were shown repeatedly and never used. See [Pruning](#pruning). |
+| `spider.runLockStaleMinutes` | `360` | One Spider run at a time per namespace: a run asked for while another is going is skipped. A run that has not finished after this many minutes loses its lock and a new one may start. The earlier run cannot be cancelled, so if it was only slow the two then overlap, with duplicate model calls and possibly duplicate edges. Raise it for a very large graph; do not lower it below the length of a full sweep. |
+| `spider.minIntervalSeconds` | `300` | Minimum pause between two Spider runs started by the Stop hook, per namespace. |
 | `janitor.minIntervalSeconds` | `300` | The same pause for Janitor. |
 | `prowler.maxDeepResearchPerSession` | `2` | How many topics Prowler may research with Perplexity in one session. |
-| `keeper.agentRosters` | `[]` | URLs that list the agent sessions running now. A listed session is treated as an agent session: what it writes is held, not live. |
-| `keeper.agentCwdPatterns` | `[]` | Case-insensitive substrings. A session whose working directory contains one is an agent session. |
+| `keeper.agentRosters` | `[]` | URLs that list the agent sessions running now. A listed session is treated as an agent session: what it writes is held, not live. **With none configured, and no folder or session declared, every session is treated as a person's and writes to the live graph.** |
+| `keeper.agentRosterKinds` | `[]` | Empty: every session a roster lists is an agent. Not empty: a roster entry that has a `kind` counts only when its kind is listed here. |
+| `keeper.agentRosterUnreachable` | `"live"` | What a session is taken for while a roster does not answer and has never listed it. `"live"`: a person's, it writes as usual, and the insights and topic neurons its turns write are marked `origin_kind: "roster-unanswered"`. `"hold"`: unknown, its turns are held and its tool-event ingests dropped. |
+| `keeper.agentCwdPatterns` | `[]` | Case-insensitive substrings, either path separator. A session whose working directory contains one is an agent session, and stays one for the rest of the session. |
 | `reservedNamespaces` (top level) | `[]` | Namespaces no client request may name; such a request is refused. |
 
-The three Keeper-related settings are explained in [docs/KEEPER.md](docs/KEEPER.md). `wonder.model` appears in the shipped file but is not read: Wonder uses `UNDERTOW_SUMMARIZE_MODEL`.
+The Keeper settings are explained in [docs/KEEPER.md](docs/KEEPER.md). Wonder has no model setting of its own: it uses `UNDERTOW_SUMMARIZE_MODEL`.
+
+**Spider and neurons that connect to nothing.** A neuron gets one edge-discovery pass when it is new. If that pass finds it no edge, it gets another after 7 days, and each further pass that still finds none doubles the wait (14, 28, 56, 112 days) up to 180 days. A pass that could not be completed (a failed query, no usable model answer) does not count as "found nothing".
+
+### Pruning
+
+Off by default. `spider.pruneUnusedNeurons: true` switches it on.
+
+Pruning archives, it does not delete. At the end of a Spider run, up to 10 neurons (lowest score first) that meet **all** of these are archived:
+
+- a current neuron of the graph being spidered (held neurons are never pruned);
+- tier `T3_archive` and `base_score` below `spider.pruneThreshold` (5);
+- shown at least `spider.pruneMinSurfaced` times (5) and judged dismissed at least `spider.pruneMinDismissed` times (3);
+- never pursued (a chase or a `used`/`useful` verdict counts as a pursuit);
+- created more than `spider.pruneMinAge` days ago (30), not refreshed in that time, and not shown to a session in that time;
+- no other neuron links to it, and it links to fewer than 3;
+- it is not the current version of a corrected fact.
+
+An archived neuron keeps its content and its edges. It is renamed to `<name> (pruned <date> <time>)` and marked `superseded`, the state every recall path already leaves out, and `pruned_at` tells it from a corrected fact. Each one is named in the service log.
+
+List what was pruned:
+
+```cypher
+MATCH (n:Neuron) WHERE n.pruned_at IS NOT NULL
+RETURN n.name, n.flash_summary, n.pruned_at ORDER BY n.pruned_at DESC;
+```
+
+Restore one, giving it its name back (the part before ` (pruned ...)`; names are unique, so this fails if a newer neuron has taken it):
+
+```cypher
+MATCH (n:Neuron {name: "Old cache key format (pruned 2026-12-08 14:05)"})
+SET n.name = "Old cache key format"
+REMOVE n.superseded, n.superseded_at, n.pruned_at;
+```
+
+A restored neuron still meets the criteria, so with pruning on it is archived again at a later run unless it has been pursued since or you move it out of `T3_archive`.
+
+Two cautions. The counters pruning reads (`times_surfaced`, `times_dismissed`) were not kept reliably by versions before December 2026: see "Upgrading" in [INSTALL.md](INSTALL.md) before switching pruning on for an older graph. And the setting can be changed over HTTP by anything that can reach the service (see the note on the `POST` route above).
 
 ### Deployment-specific lists
 
@@ -299,7 +379,7 @@ These lists ship empty; fill them in for your own setup.
 | Setting | Where | Effect |
 |---|---|---|
 | `UNDERTOW_INGEST_EXCLUDE` | `service/.env` | Comma-separated, case-insensitive substrings. `node ingest-history.js` skips every project whose directory name under `~/.claude/projects` contains one. Claude Code writes `.` and path separators as `-` in those names, so use `acme-` to match a project called `acme.api`. |
-| `prowler.swarmLexicon` | `service/daemon-config.json` | Array of case-insensitive substrings. Prowler does no web research on a prompt or topic that contains one. Use it for names that only mean something inside your setup (agent nicknames, private project names), which the open web would answer about an unrelated subject. |
+| `prowler.privateTerms` | `service/daemon-config.json` | Array of case-insensitive substrings (one string is read as a list of one). Prowler does no web research on a prompt or topic that contains one. Use it for names that only mean something inside your setup (internal project, product or host names): the open web would answer about an unrelated subject, and the name itself would leave the machine. A value that is neither a list nor a string is ignored with a warning. |
 | `gobble.skipCommandPatterns` | `service/daemon-config.json` | Array of case-sensitive substrings. Gobble ingests nothing from a tool event whose input (its first 500 characters as JSON) contains one. Use it for commands that are never worth remembering, e.g. `["speak.py"]` for a text-to-speech script your agent runs to narrate its work. |
 | `keeper.cwdRules` | `service/daemon-config.json` | Array of `{ "pattern", "tier" }`. A session whose working directory contains `pattern` (case-insensitive) starts at that tier, e.g. `drone` for a folder where only automation runs. See `docs/KEEPER.md`. |
 

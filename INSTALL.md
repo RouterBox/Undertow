@@ -198,13 +198,22 @@ Expected response: `{"status":"ok","neo4j":"connected","enabled":true,...}`
 
 `status` has three values:
 
-- `ok` — Neo4j answers and embeddings are not failing.
-- `degraded` — Neo4j answers, but embedding calls are failing. The response adds a `degraded` list with the reason (`quota`, `auth`, `network` or `error`), and `embeddings` carries the details. Flashes still work, from keyword search instead of vector search, and the status returns to `ok` by itself after the next embedding call that succeeds.
+- `ok` — Neo4j answers, and neither embeddings nor model calls are failing.
+- `degraded` — Neo4j answers, but embedding calls or model calls are failing. The response adds a `degraded` list with one entry per cause:
+  - `embeddings: <reason>`, the reason being `quota`, `auth`, `network`, `error`, or `model-load` (the local model could not be loaded; the load is tried again 10 minutes later, on the next embedding call). `embeddings` carries the details. Flashes still work, from keyword search instead of vector search, and the status returns to `ok` by itself after the next embedding call that succeeds.
+  - `llm: <what is wrong>`, naming the model ids. `llm` carries the details.
 - `error` (HTTP 503) — Neo4j cannot be reached.
 
-An embedding provider that is not set up at all (no `GEMINI_API_KEY`, or a local model that did not load) does not make the status `degraded`: look at `embeddings.state` (`unconfigured`, `untested`, `ok` or `degraded`) and `embeddings.available`.
+An embedding provider that is not set up at all (no `GEMINI_API_KEY` with the Gemini provider) does not make the status `degraded`: look at `embeddings.state` (`unconfigured`, `untested`, `ok` or `degraded`) and `embeddings.available`.
 
-This is the service's own health. `GET /undertow/health` is a different report, about the graph: see "Upgrading" below.
+`llm` reports the model calls since the service started:
+
+- `state`: `untested` (no model called yet), `ok`, `failing` or `unreachable`. Only the last two make the status `degraded`.
+- `failing`: the model ids the provider rejects (HTTP 400, 401, 402, 403, 404, 413 or 422: an unknown model id, a refused parameter, a bad key). A model stays here until a call to it works. Calls to it return nothing and no other model is tried, so the fix is in the configuration: the key, or `UNDERTOW_QUERY_MODEL`, `UNDERTOW_INGEST_MODEL`, `UNDERTOW_SUMMARIZE_MODEL`.
+- `unreachable`: the model ids whose most recent call got no usable answer (no connection, a timeout, another HTTP error, or still busy after every retry).
+- `models`: per model id, the counts `ok`, `rejected`, `unreachable`, the times `lastOkAt`, `lastRejection`, `lastUnreachable`, and its own `state`.
+
+This is the service's own health. `GET /undertow/health` is a different report, about the graph. Its `alerts` list carries `EMBEDDINGS_DEGRADED` and `LLM_DEGRADED` for the two conditions above, beside the graph alerts: `GRAPH_DYING`, `LOW_DIVERSITY`, and `FILTER_BUBBLE`. `FILTER_BUBBLE` (the top tenth of surfaced neurons takes more than 80% of retrievals) is judged only once at least 20 different neurons have been surfaced; until then `diversity.status` reads `insufficient data`, and `diversity.surfacedNeurons` gives the count. Any alert makes its `status` `NEEDS_ATTENTION`.
 
 ### Step 9: Test Flash Injection
 
@@ -254,7 +263,9 @@ When Undertow injects a flash (`[UNDERTOW-FLASH]`), evaluate it critically:
 
 **Service won't start:** Check that `.env` exists in the `service/` directory with a valid Anthropic API key.
 
-**Neo4j connection refused:** Make sure Docker is running and the neo4j container is up: `docker ps | grep neo4j`
+**Neo4j connection refused:** Make sure Docker is running and the neo4j container is up: `docker ps | grep neo4j`. The service connects to `bolt://127.0.0.1:7687` unless `NEO4J_URI` says otherwise; a container created by Step 3 or `start.sh` publishes its ports on `127.0.0.1` only.
+
+**Restarting with `start.sh`:** if something already answers on port 3030, the script stops it first. On Linux and macOS it looks up the process listening on the port (with `lsof`, or `ss` when there is no `lsof`), sends it a normal termination signal, waits up to five seconds and only then forces it. It stops only a process whose command line contains `server.js`: if anything else holds the port, the script names it, stops nothing and exits. If it cannot find the process at all, it says so and goes on, and the new service then fails to bind the port. On Windows (Git Bash) it ends the process listening on port 3030 without that check. The script manages one Neo4j container, named exactly `neo4j`; it warns, and changes nothing, when that container publishes its ports on every interface, or when another container already publishes port 7687.
 
 **Hooks not firing:** Restart Claude Code after modifying `settings.json`. Hooks are loaded at session start.
 
@@ -267,19 +278,75 @@ The service binds `127.0.0.1` by default, so callers on another machine or in a 
 
 **401 unauthorized:** `UNDERTOW_API_TOKEN` is set, so `/mcp` and mutating `/undertow/*` calls need an `Authorization: Bearer <token>` header (hooks included).
 
-## Upgrading from a November 2026 install
+## Upgrading an install from November 2026 or earlier
 
-No data migration is needed: new neuron properties are additive, and the service creates the one new constraint (for its per-day pursuit counters) at startup. Back up the graph first anyway ([backupAndRestoreDataGuide.md](backupAndRestoreDataGuide.md)). Then check these before you start the new code:
+These notes are for a clone last updated before the commits of 8 December 2026 (`git log -1 --format=%cs` in the clone shows the date of the code you run). No data migration is needed: new neuron properties are additive, and the service creates the one new constraint (for its per-day pursuit counters) at startup. Back up the graph first anyway ([backupAndRestoreDataGuide.md](backupAndRestoreDataGuide.md)). Then go through these in order.
 
-1. **Set `spider.pruneEnabled` deliberately.** It is in `service/daemon-config.json`. In November the setting was `true` and did nothing, because pruning only considers neurons that were surfaced and nothing counted surfacing. Surfacing is counted now, so `true` really deletes neurons (the conditions are in the "Daemon settings" table in `README.md`). The file in the repository now says `false`; a config file you kept from the old install still says `true`. Leave it `false` unless you want deletion.
-2. **Summarize model.** Dreamer and Wonder now default to `claude-sonnet-5-5` (it was `claude-sonnet-5`). If your API key, gateway or provider module does not serve that model, set `UNDERTOW_SUMMARIZE_MODEL` in `service/.env` to one it does. Only 429 and 529 answers fall back to another model; when the backend rejects the model id, the turn is not summarized and the service log shows the error.
-3. **Graph health reads `UNKNOWN` at first.** `GET /undertow/health` (and the `undertow_health_check` tool) now judges the pursuit/dismissal ratio over the last 30 days, and only once at least 20 flashes were judged in that window. Until then, and again whenever a window is that thin, `status` is `UNKNOWN` unless another alert makes it `NEEDS_ATTENTION`. This is expected and not a fault.
-4. **Lists that now ship empty.** Three built-in lists were removed; re-enter what you relied on:
-   - `gobble.skipCommandPatterns` in `service/daemon-config.json`: commands Gobble should never ingest. The names of two text-to-speech scripts used to be built in.
-   - `prowler.swarmLexicon` in `service/daemon-config.json`: words Prowler must not research on the web.
-   - `UNDERTOW_INGEST_EXCLUDE` in `service/.env`: projects `node ingest-history.js` must skip.
-5. **`service/daemon-config.json` is a tracked file** that changed several times and that the service rewrites when you `POST /undertow/daemon-config/:daemon`. If you edited yours, expect a merge conflict when you pull; compare it with the shipped file key by key. A key that is missing from an older file falls back to its default.
-6. **`/health` can now answer `degraded`** (see Step 8). A monitor that expects exactly `ok` needs to know.
+### 1. The daemon config file is now local
+
+Until 8 December 2026 `service/daemon-config.json` was a tracked file, and the service rewrote it whenever settings were changed over HTTP. It is now two files: `service/daemon-config.default.json` (tracked, the shipped defaults, never written by the service) and `service/daemon-config.json` (yours, not tracked, optional, only the keys that differ). The update renames the old tracked file to the defaults file. "Daemon settings" in `README.md` describes the layout.
+
+Before you pull, put your old file aside and give git back the version it expects:
+
+```bash
+cp service/daemon-config.json ../daemon-config.before-upgrade.json
+git checkout -- service/daemon-config.json
+git pull
+```
+
+After the pull there is no `service/daemon-config.json` and the service runs on the shipped defaults. Compare your saved copy with `service/daemon-config.default.json` and write a new `service/daemon-config.json` holding only the keys you had changed, under `"daemons"`. Do not copy the old file back whole: it would pin every setting to its November value, including keys that have since been renamed (points 2 and 5).
+
+If you pulled without doing this:
+
+- **`git pull` stopped with "Your local changes to the following files would be overwritten"**: nothing was changed. Run the three commands above.
+- **The pull reported a conflict in `service/daemon-config.default.json`, or `git status` shows that file as modified**: git followed the rename and carried your edits (committed, or stashed and re-applied by an autostash) into the defaults file. Save what you need from it, then put the shipped file back: `git checkout HEAD -- service/daemon-config.default.json`. If the pull was a merge that is still in progress, finish it with `git commit`.
+- **Git said an autostash could not be applied and your changes are in the stash**: `git stash list` shows it. Write your old file out of it with `git show "stash@{0}:service/daemon-config.json" > ../daemon-config.before-upgrade.json`, restore the defaults file as in the previous point, and drop the entry with `git stash drop` once you have checked the saved copy.
+
+The service logs `DAEMON DEFAULTS NOT LOADED` or `DAEMON DEFAULTS DAMAGED` at every start for as long as the defaults file is missing or unusable.
+
+### 2. Pruning is off, under a new key, and archives instead of deleting
+
+- The switch is now `spider.pruneUnusedNeurons`, and it ships `false`. The old key `spider.pruneEnabled` is ignored whatever its value; when it is set the service logs one warning asking you to remove it. A config kept from an old install, where that key was `true`, therefore prunes nothing.
+- A pruned neuron is no longer deleted. It is renamed, marked superseded and keeps its content and edges, and can be listed and restored ("Pruning" in `README.md`, which also lists the criteria).
+- **Do not switch pruning on for a graph that ran older code without reading this.** Pruning reads two counters on each neuron, `times_surfaced` and `times_dismissed`. Code from before 21 November 2026 did not count showings at all. Code from then until 8 December 2026 counted every candidate retrieved for a prompt as shown, and applied a turn's verdict to every candidate, whether or not anything about it reached the session. On such a graph the counters say "shown often and dismissed" about neurons that were never shown. To start the counters again from zero (optional; only needed if you intend to enable pruning):
+
+  ```cypher
+  // OPTIONAL. Resets the showing and dismissal counts of every current neuron.
+  MATCH (n:Neuron) WHERE n.superseded IS NULL
+  SET n.times_surfaced = 0, n.times_dismissed = 0;
+  ```
+
+  Nothing in recall reads these two counters, so flashes are not affected. `/undertow/stats`, the vault pages and the all-time figures of `GET /undertow/health` start over with them: `diversity` reads `insufficient data` until 20 neurons have been surfaced again, and `growthRatio.ratio` reads 0 until there is a dismissal. `times_pursued` and `base_score` are left as they are. After the reset a neuron needs `spider.pruneMinSurfaced` new showings and `spider.pruneMinDismissed` new dismissals before it can be pruned.
+- `POST /undertow/daemon-config/spider` can switch pruning on, and needs no credentials unless `UNDERTOW_API_TOKEN` is set.
+
+### 3. Summarize model
+
+Dreamer and Wonder default to `claude-sonnet-5-5` (it was `claude-sonnet-5` until 28 November 2026). If your API key, gateway or provider module does not serve that model, set `UNDERTOW_SUMMARIZE_MODEL` in `service/.env` to one it does. Only 429 and 529 answers fall back to another model. When the provider rejects the model id, calls with it return nothing, so turns are not summarized; the service log shows `MODEL CALL REJECTED` (at most once every 10 minutes per model), `/health` answers `degraded` and lists the model under `llm.failing`, and `GET /undertow/health` raises `LLM_DEGRADED`.
+
+### 4. Agent sessions
+
+With no agent roster configured, no folder listed in `keeper.agentCwdPatterns` and no session declared an agent, every session is treated as a person's: what it writes goes to the live graph. If you run automated agents against the same service and want their writes held, configure one of the three ([docs/KEEPER.md](docs/KEEPER.md), "Agent sessions").
+
+### 5. Lists that now ship empty
+
+Three built-in lists were removed; re-enter what you relied on:
+
+- `gobble.skipCommandPatterns` in `service/daemon-config.json`: commands Gobble should never ingest. The names of two text-to-speech scripts used to be built in.
+- `prowler.privateTerms` in `service/daemon-config.json`: words Prowler must not research on the web. Its earlier name, `prowler.swarmLexicon`, is still read, and entries under both names apply; use the new name in a new file.
+- `UNDERTOW_INGEST_EXCLUDE` in `service/.env`: projects `node ingest-history.js` must skip.
+
+### 6. Health answers that are new
+
+- `/health` can answer `degraded`, for failing embeddings or failing model calls (Step 8). A monitor that expects exactly `ok` needs to know.
+- `GET /undertow/health` (and the `undertow_health_check` tool) judges the pursuit/dismissal ratio over the last 30 days, and only once at least 20 flashes were judged in that window. Until then, and again whenever a window is that thin, `status` is `UNKNOWN` unless an alert makes it `NEEDS_ATTENTION`. This is expected and not a fault.
+
+### 7. Neo4j address
+
+The service connects to `bolt://127.0.0.1:7687` by default (it was `bolt://localhost:7687`), because the container's port is published on the IPv4 loopback address only. If your Neo4j listens somewhere else, set `NEO4J_URI` in `service/.env`.
+
+### 8. Push guard (contributors)
+
+If you installed the push guard in this clone, run `sh scripts/install-hooks.sh` again after pulling: the hook is a copy of `scripts/pre-push-guard.sh` and does not update itself.
 
 ## Startup Script
 
