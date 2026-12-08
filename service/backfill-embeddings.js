@@ -95,7 +95,9 @@ async function main() {
   const __dirname = dirname(fileURLToPath(import.meta.url));
   dotenv.config({ path: join(__dirname, '.env') });
 
-  const NEO4J_URI = process.env.NEO4J_URI || 'bolt://localhost:7687';
+  // 127.0.0.1, not localhost: the documented container publishes Neo4j on IPv4
+  // loopback only, and a runtime may resolve localhost to ::1 first.
+  const NEO4J_URI = process.env.NEO4J_URI || 'bolt://127.0.0.1:7687';
   const NEO4J_USER = process.env.NEO4J_USER || 'neo4j';
   const NEO4J_PASS = process.env.NEO4J_PASS;
   if (!NEO4J_PASS) {
