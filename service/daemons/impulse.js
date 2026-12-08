@@ -39,6 +39,7 @@ When you DO flash:
 2. CONTRADICTION CHECK: If a stored fact conflicts with what the prompt assumes, that's always worth flashing.
 3. Write concise flashes (1-2 sentences). Give just enough to decide whether to pursue.
 4. Maximum 2 flashes per prompt. One is usually enough. Zero is often best.
+5. The candidates are numbered. In "used", list the numbers of the candidates your flashes draw on, and no others.
 
 SURFACE, DON'T COACH. A flash reports what is true or remembered — a fact, a prior decision, a connection, a contradiction. It is NOT advice about how the agent should behave. Never tell the agent what tone, voice, style, or persona to adopt. Never speculate about the agent's identity or the user's intent ("the user may be testing you", "answer this introspectively", "this is on-brand for your persona"). State the memory; let the agent (the ego) decide what to do with it. You are the Id — you surface material, you do not direct the response.
 
@@ -49,10 +50,11 @@ NO IDENTITY BLEED. Undertow's own nature (subconscious daemon, Freudian framing,
 Return JSON:
 {
   "flashes": ["~ flash text 1"],
+  "used": [2],
   "topics_detected": ["topic1", "topic2"]
 }
 
-Return {"flashes": [], "topics_detected": []} when nothing is genuinely worth surfacing.`;
+Return {"flashes": [], "used": [], "topics_detected": []} when nothing is genuinely worth surfacing.`;
 
 // Curated mode: Haiku only SELECTS from a numbered list; the injected text is built
 // from the stored neurons themselves (no rewritten flash text).
@@ -530,6 +532,8 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
       flashes: shown.map(r => r.flash),
       flashNeurons: shown.map(r => r.name), // flashes[i] is flashNeurons[i]'s own line
       flashUids: shown.map(r => r.uid).filter(Boolean),
+      shownNeurons: shown.map(r => r.name), // whose content reached the session (set in every mode)
+      shownUids: shown.map(r => r.uid).filter(Boolean),
       sourceNeurons: shown.map(r => r.name),
       neuronDomains: shown.reduce((acc, r) => { acc[r.name] = r.inProject !== false; return acc; }, {}),
       neuronDaemons: shown.reduce((acc, r) => { acc[r.name] = r.daemon || 'impulse'; return acc; }, {})
@@ -602,6 +606,8 @@ Select the candidates worth surfacing (possibly none). Return JSON.`);
       flashes: picks.map((p) => `${p.name}: ${p.flash}`),
       flashNeurons: picks.map((p) => p.name), // flashes[i] is flashNeurons[i]'s own line
       flashUids: picks.map((p) => p.uid).filter(Boolean),
+      shownNeurons: picks.map((p) => p.name),
+      shownUids: picks.map((p) => p.uid).filter(Boolean),
       sourceNeurons: picks.map((p) => p.name),
       neuronDomains: picks.reduce((acc, r) => { acc[r.name] = r.inProject !== false; return acc; }, {}),
       neuronDaemons: picks.reduce((acc, r) => { acc[r.name] = r.daemon || 'impulse'; return acc; }, {})
@@ -623,8 +629,8 @@ Select the candidates worth surfacing (possibly none). Return JSON.`);
 Working directory: ${cwd || 'unknown'}
 Active topics: ${session.activeTopics.join(', ') || 'none'}
 
-Candidate memories from graph search:
-${unique.map(r => `- [${r.type}] ${r.name}: ${r.flash}${r.event_date ? ` (on ${r.event_date})` : ''}`).join('\n')}
+Candidate memories from graph search (numbered):
+${unique.map((r, i) => `${i + 1}. [${r.type}] ${r.name}: ${r.flash}${r.event_date ? ` (on ${r.event_date})` : ''}`).join('\n')}
 
 Evaluate these candidates. Which are worth surfacing? Craft flash summaries for the relevant ones. Return JSON.`);
   if (!queryResult) return { responseJson: {}, session };
@@ -648,22 +654,37 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
     session.activeTopics = [...new Set([...parsed.topics_detected, ...session.activeTopics])].slice(0, 10);
   }
 
-  // Store pending flashes for pursuit detection (with domain + daemon attribution)
-  if (parsed.flashes?.length) {
+  // Whose content reached the session. A flash is free text, so the model is asked
+  // which numbered candidates its flashes draw on ("used"): a candidate it was
+  // given but did not use was not shown. "both" mode also writes the first 8
+  // candidates into the block as they are.
+  const cited = parsed.flashes.length
+    ? [...new Set((Array.isArray(parsed.used) ? parsed.used : []).map(Number))]
+        .filter(n => Number.isInteger(n) && n >= 1 && n <= unique.length)
+        .map(n => unique[n - 1])
+    : [];
+  const shown = [...new Set([...(flashMode === 'both' ? unique.slice(0, 8) : []), ...cited])];
+  if (parsed.flashes.length && cited.length === 0) {
+    log('query', 'warn', 'model named no candidate for its flashes: their source neurons are unknown, so none is counted as surfaced', { detail: responseText.substring(0, 400) });
+  }
+
+  // Record the injection: for pursuit detection (with domain + daemon attribution)
+  // when there are flashes to judge, and for re-flash suppression either way.
+  //   sourceNeurons: every candidate the model was given (when it wrote no flash,
+  //                  just the neurons shown)
+  //   shownNeurons:  the neurons whose content reached the session
+  if (parsed.flashes.length || shown.length) {
+    const tracked = parsed.flashes.length ? unique : shown;
     session.pendingFlashes.push({
       turn: Date.now(),
       flashes: parsed.flashes,
-      sourceNeurons: unique.map(r => r.name),
-      neuronDomains: unique.reduce((acc, r) => { acc[r.name] = r.inProject !== false; return acc; }, {}),
-      neuronDaemons: unique.reduce((acc, r) => { acc[r.name] = r.daemon || 'impulse'; return acc; }, {})
+      shownNeurons: shown.map(r => r.name),
+      shownUids: shown.map(r => r.uid).filter(Boolean),
+      sourceNeurons: tracked.map(r => r.name),
+      neuronDomains: tracked.reduce((acc, r) => { acc[r.name] = r.inProject !== false; return acc; }, {}),
+      neuronDaemons: tracked.reduce((acc, r) => { acc[r.name] = r.daemon || 'impulse'; return acc; }, {})
     });
-    // Haiku's flashes are free text with no link back to the candidates they drew
-    // on, so which neurons were surfaced cannot be told: count every candidate
-    // (the same set Dreamer attributes this entry's outcome to). This overcounts.
-    markSurfaced({ runCypher, names: unique.map(r => r.name), ns, log });
-  } else if (flashMode === 'both' && unique.length > 0) {
-    // No Haiku flash, but "both" mode still writes the first 8 raw neurons into the block.
-    markSurfaced({ runCypher, names: unique.slice(0, 8).map(r => r.name), ns, log });
+    markSurfaced({ runCypher, names: shown.map(r => r.name), ns, log });
   }
 
   const elapsed = Date.now() - startTime;
