@@ -1,18 +1,22 @@
 #!/bin/sh
 # undertow-pre-push-guard
 #
-# Refuses a push whose new commits or annotated tags carry content that should
-# not be published: paths under a user folder, UUID-shaped ids, session links,
-# secret shapes, and whatever this clone lists in its local, untracked files
-# (paths, patterns, e-mail addresses). Nothing in this script is specific to
-# one person, organisation or host; that belongs in the local files. See
-# docs/PUSH_GUARD.md. Install with: sh scripts/install-hooks.sh
+# Refuses a push whose new commits, annotated tags or ref names carry content
+# that should not be published: paths under a user folder, UUID-shaped ids,
+# session links, secret shapes, and whatever this clone lists in its local,
+# untracked files (paths, patterns, e-mail addresses). Nothing in this script
+# is specific to one person, organisation or host; that belongs in the local
+# files. See docs/PUSH_GUARD.md. Install with: sh scripts/install-hooks.sh
 #
 # git runs it as: pre-push <remote name> <remote url>, with one line per pushed
 # ref on stdin: <local ref> <local sha> <remote ref> <remote sha>.
 #
 # It fails closed: when a git or grep command fails, the push is refused.
 # Needs only git, grep, sed, sort, tr and the shell.
+#
+# Every git command below names the output it wants, so that the reader's own
+# git configuration (log.showSignature, log.showRoot, diff.external, colours,
+# prefixes, rename detection) cannot change what is read.
 
 LC_ALL=C
 export LC_ALL
@@ -22,6 +26,8 @@ remote_name=${1:-}
 remote_url=${2:-$remote_name}
 zero=0000000000000000000000000000000000000000
 tab=$(printf '\t')
+nl='
+'
 
 say() { printf 'pre-push guard: %s\n' "$*" >&2; }
 refuse() {
@@ -32,6 +38,8 @@ refuse() {
 
 tmp=${TMPDIR:-/tmp}/undertow-push-guard.$$
 trap 'rm -rf "$tmp"' EXIT
+# A signal ends the script through the EXIT trap, in every shell.
+trap 'exit 1' HUP INT TERM
 mkdir "$tmp" 2>/dev/null || { tmp=; refuse 'cannot create a temporary directory'; }
 
 common=$(git rev-parse --git-common-dir 2>/dev/null) || refuse 'not inside a git repository'
@@ -48,47 +56,64 @@ load_list() {
   fi
 }
 load_list private-remotes
+load_list public-remotes
 load_list private-paths
 load_list private-patterns
 load_list private-emails
 
 # A remote is private only when its URL is listed, exactly, in private-remotes.
 # Every other push is checked, whatever the remote is called.
-is_private_url() {
-  [ -s "$tmp/private-remotes" ] && grep -q -F -x -e "$1" "$tmp/private-remotes"
-}
-if is_private_url "$remote_url"; then exit 0; fi
+if [ -s "$tmp/private-remotes" ] && grep -q -F -x -e "$remote_url" "$tmp/private-remotes"; then
+  exit 0
+fi
 
 # --- Which commits are new to the remote -----------------------------------
 
 # The commits checked for a pushed ref are those reachable from the pushed sha
 # that are not reachable from the ref's current remote sha (when the ref
-# exists) and are not yet on a remote-tracking ref of the remote being pushed
-# to. The second part matters for an existing ref too: a branch rebased onto a
-# newer upstream and pushed again has, since its old tip, every upstream commit
-# the old tip lacked, and this remote already has those. Only the remote being
-# pushed to counts: a commit that some other remote has, private or not, is new
-# to this one. A configured remote is the one being pushed to when the URL of
-# this push is its only URL, for fetching and for pushing; with separate fetch
-# and push URLs its tracking refs may describe another repository, so they are
-# not used. The tracking refs are trusted as the record of what this remote
-# already has; see docs/PUSH_GUARD.md.
+# exists) and are not yet on a remote-tracking ref that counts. The second part
+# matters for an existing ref too: a branch rebased onto a newer upstream and
+# pushed again has, since its old tip, every upstream commit the old tip
+# lacked, and the remote already has those.
+#
+# The tracking refs of a configured remote count when
+#   - it is the remote being pushed to: git names it as the first argument, or
+#     it is pushed to by a URL that is this remote's push URL as git itself
+#     resolves it (insteadOf and pushInsteadOf rewriting included). A remote
+#     with an explicit pushurl, or with several push URLs, is left out: its
+#     tracking refs may describe a repository other than the one pushed to;
+#   - or its fetch URL is listed in the local public-remotes file: what such a
+#     remote has is taken as published, for a push to any remote.
+# A commit that only some other remote has is new to this one. The tracking
+# refs are trusted as the record of what a remote has; see docs/PUSH_GUARD.md.
 remotes=$(git remote) || refuse 'git remote failed'
 exclude=
 for r in $remotes; do
-  fetch_urls=$(git remote get-url --all "$r" 2>/dev/null) || refuse "cannot read the URL of remote $r"
+  counts=0
   push_urls=$(git remote get-url --push --all "$r" 2>/dev/null) || refuse "cannot read the URL of remote $r"
-  if [ "$fetch_urls" = "$remote_url" ] && [ "$push_urls" = "$remote_url" ]; then
-    exclude="$exclude --remotes=$r"
+  case $push_urls in
+    *"$nl"*) ;;
+    *)
+      if [ -z "$(git config --get-all "remote.$r.pushurl" 2>/dev/null)" ]; then
+        if [ "$r" = "$remote_name" ] || [ "$push_urls" = "$remote_url" ]; then counts=1; fi
+      fi ;;
+  esac
+  if [ "$counts" = 0 ] && [ -s "$tmp/public-remotes" ]; then
+    fetch_url=$(git remote get-url "$r" 2>/dev/null) || refuse "cannot read the URL of remote $r"
+    grep -q -F -x -e "$fetch_url" "$tmp/public-remotes" && counts=1
   fi
+  [ "$counts" = 1 ] && exclude="$exclude --remotes=$r"
 done
 
+# refrecords: one line per pushed ref name, <where it is><TAB><name>.
 : > "$tmp/commits.raw"
 : > "$tmp/tags.raw"
+: > "$tmp/refrecords"
 cat > "$tmp/refs" || refuse 'cannot read the list of pushed refs'
 while read -r lref lsha rref rsha <&3; do
   [ -n "$lsha" ] || continue
   [ "$lsha" = "$zero" ] && continue          # a deleted ref publishes nothing
+  printf '%s (ref name)%s%s\n' "$rref" "$tab" "$rref" >> "$tmp/refrecords"
   # An annotated tag is an object of its own, with its own message. Follow a
   # tag of a tag down to what it finally names.
   obj=$lsha
@@ -162,6 +187,10 @@ while read -r tag <&3; do
   done < "$tmp/meta"
 done 3< "$tmp/tags"
 
+# The fields of a commit are read after this line, so anything git prints
+# ahead of them is skipped.
+mark=undertow-guard-commit-fields
+
 while read -r commit <&3; do
   case $allow in
     *",$commit,"*)
@@ -169,21 +198,29 @@ while read -r commit <&3; do
       continue ;;
   esac
 
-  git log -1 --format='%h%n%ae%n%ce%n%P%n%B' "$commit" > "$tmp/meta" 2>/dev/null \
+  git log -1 --no-show-signature --no-color --no-notes --no-patch \
+      --format="$mark%n%h%n%ae%n%ce%n%P%n%B" "$commit" > "$tmp/meta" 2>/dev/null \
     || refuse "cannot read commit $commit"
-  git -c core.quotePath=false show --format= --no-color --no-ext-diff --no-textconv \
-      --no-renames --src-prefix=a/ --dst-prefix=b/ -U0 "$commit" > "$tmp/diff" 2>/dev/null \
+  # An exact rename (-M100%) is shown as a rename with no content, so a file
+  # that only moved is not read again; its new path is still searched below.
+  git -c core.quotePath=false diff-tree --no-commit-id --root -p --cc -U0 \
+      --inter-hunk-context=0 --no-color --no-ext-diff --no-textconv -M100% \
+      --submodule=short --src-prefix=a/ --dst-prefix=b/ "$commit" > "$tmp/diff" 2>/dev/null \
     || refuse "cannot read the diff of commit $commit"
   git -c core.quotePath=false diff-tree --no-commit-id --name-only -r -m --root \
       --no-renames --diff-filter=d "$commit" > "$tmp/names" 2>/dev/null \
     || refuse "cannot list the files of commit $commit"
 
-  # Identity and message. Lines: short hash, author e-mail, committer e-mail,
-  # parents, then the message.
-  n=0
+  # Identity and message. Lines after the mark: short hash, author e-mail,
+  # committer e-mail, parents, then the message.
+  n=-1
   short=
   parents=1
   while IFS= read -r line; do
+    if [ "$n" -lt 0 ]; then
+      [ "$line" = "$mark" ] && n=0
+      continue
+    fi
     n=$((n + 1))
     case $n in
       1) short=$line ;;
@@ -227,7 +264,9 @@ while read -r commit <&3; do
   # Added lines. With -U0 a diff holds file headers, hunk headers and changed
   # lines. Each changed line starts with one marker column per parent (one for
   # an ordinary commit; a merge shows only what differs from all its parents).
-  # A line is added when its markers hold a "+" and no "-".
+  # A line is added when its markers hold a "+" and no "-". Only the first
+  # characters of a line are looked at, so a very long line costs no more than
+  # its length.
   file=
   ln=0
   header=1
@@ -245,26 +284,45 @@ while read -r commit <&3; do
     esac
     if [ "$header" = 1 ]; then
       case $line in
-        '+++ b/'*) file=${line#+++ b/} ;;
+        # git ends the name with a tab when it holds a space, and quotes it
+        # when it holds a quote, a backslash or a control character.
+        '+++ b/'*) file=${line#+++ b/}; file=${file%"$tab"} ;;
+        '+++ "b/'*) file=${line#+++ \"b/}; file=${file%\"} ;;
         'Binary files '*) binary=1 ;;
       esac
       continue
     fi
+    case $line in '\'*) continue ;; esac       # "\ No newline at end of file"
+    if [ "$parents" = 1 ]; then
+      case $line in
+        '+'*)
+          printf '%s %s:%s%s%s\n' "$short" "$file" "$ln" "$tab" "${line#?}" >> "$tmp/records"
+          ln=$((ln + 1)) ;;
+        '-'*) ;;
+        *) ln=$((ln + 1)) ;;
+      esac
+      continue
+    fi
     rest=$line
-    marks=
+    plus=0
+    minus=0
     i=0
     while [ "$i" -lt "$parents" ]; do
-      marks=$marks${rest%"${rest#?}"}
+      case $rest in
+        '+'*) plus=1 ;;
+        '-'*) minus=1 ;;
+      esac
       rest=${rest#?}
       i=$((i + 1))
     done
-    case $marks in
-      '\'*|*-*) ;;
-      *+*)
-        printf '%s %s:%s%s%s\n' "$short" "$file" "$ln" "$tab" "$rest" >> "$tmp/records"
-        ln=$((ln + 1)) ;;
-      *) ln=$((ln + 1)) ;;
-    esac
+    if [ "$minus" = 1 ]; then
+      :
+    elif [ "$plus" = 1 ]; then
+      printf '%s %s:%s%s%s\n' "$short" "$file" "$ln" "$tab" "$rest" >> "$tmp/records"
+      ln=$((ln + 1))
+    else
+      ln=$((ln + 1))
+    fi
   done < "$tmp/diff"
 
   # Files git does not diff as text (binary content, UTF-16 text, files with
@@ -272,7 +330,7 @@ while read -r commit <&3; do
   # searched instead, with NUL bytes dropped so that UTF-16 text reads as text.
   if [ "$binary" = 1 ]; then
     git -c core.quotePath=false diff-tree --no-commit-id --numstat -r -c --root \
-        --no-renames --diff-filter=d "$commit" > "$tmp/numstat" 2>/dev/null \
+        -M100% --diff-filter=d "$commit" > "$tmp/numstat" 2>/dev/null \
       || refuse "cannot list the binary files of commit $commit"
     sed -n "s/^-$tab-$tab//p" "$tmp/numstat" > "$tmp/binary.all" || refuse 'sed failed'
     grep -F -x -f "$own" "$tmp/binary.all" > "$tmp/binary"
@@ -291,49 +349,77 @@ done 3< "$tmp/commits"
 # --- Search what was collected ---------------------------------------------
 
 # The text of each record, without where it is: line n of text is record n.
+# text.nobin is the same with the lines of binary files left empty, for the
+# shapes that turn up in binary formats by design.
 sed "s/^[^$tab]*$tab//" "$tmp/records" > "$tmp/text" || refuse 'sed failed'
+sed -e "/^[^$tab]* (binary file)$tab/s/$tab.*/$tab/" -e "s/^[^$tab]*$tab//" \
+  "$tmp/records" > "$tmp/text.nobin" || refuse 'sed failed'
+sed "s/^[^$tab]*$tab//" "$tmp/refrecords" > "$tmp/reftext" || refuse 'sed failed'
 
-# scan <label> <allow regex or ''> <grep arguments...>
-# Every match that the allow regex does not excuse becomes a hit. The allow
-# regex is matched against "<record number>:<matched text>".
+# scan <label> <excuse regex or ''> <grep arguments...>
+# Searches $scan_text; every match that is not excused becomes a hit, reported
+# with the matching line of $scan_where. A match is excused when the excuse
+# regex (matched without regard to case) matches "<record number>:<matched
+# text>", or when the sed script in $drop deletes that line.
+scan_where=$tmp/records
+scan_text=$tmp/text
+drop=
 scan() {
   label=$1
   excuse=$2
   shift 2
-  grep -a -n -o -E "$@" "$tmp/text" > "$tmp/matches"
+  grep -a -n -o -E "$@" "$scan_text" > "$tmp/matches"
   status=$?
   [ "$status" -gt 1 ] && refuse "the search for $label failed (is every line of the local pattern file a valid extended regular expression?)"
   [ "$status" -eq 1 ] && return 0
   if [ -n "$excuse" ]; then
-    grep -a -v -E -e "$excuse" "$tmp/matches" > "$tmp/matches.kept"
+    grep -a -i -v -E -e "$excuse" "$tmp/matches" > "$tmp/matches.kept"
     [ $? -gt 1 ] && refuse "the search for $label failed"
   else
     cat "$tmp/matches" > "$tmp/matches.kept" || refuse "the search for $label failed"
   fi
+  if [ -n "$drop" ]; then
+    sed -e "$drop" "$tmp/matches.kept" > "$tmp/matches" || refuse "the search for $label failed"
+    cat "$tmp/matches" > "$tmp/matches.kept" || refuse "the search for $label failed"
+  fi
   while IFS= read -r match; do
-    where=$(sed -n "${match%%:*}{s/$tab.*//p;q;}" "$tmp/records") || refuse "the search for $label failed"
+    where=$(sed -n "${match%%:*}{s/$tab.*//p;q;}" "$scan_where") || refuse "the search for $label failed"
     printf '  %s: %s: %s\n' "$where" "$label" "${match#*:}" >> "$tmp/hits"
   done < "$tmp/matches.kept"
 }
 
-# A path under a user folder, on Windows (with a drive, either slash, also the
-# /c/ and /mnt/c/ spellings), Linux or macOS. Behind a drive the folder is
-# matched in any letter case, because Windows paths are often lower-cased
-# (c:/users/...). Without a drive only /Users/ and /home/ as macOS and Linux
-# spell them match, so a route such as /users/42 does not. The folder name has
-# to start with a letter, digit or underscore, so <you>, $USER and %USERNAME%
-# never match; the placeholder words in the allow regex are excused.
-name='[A-Za-z0-9_][A-Za-z0-9_.-]*'
+# A path under a user folder. A folder name is letters, digits, "_", "." and
+# "-", and any byte outside ASCII (so names in other scripts match); it cannot
+# start with "<", "$" or "%", so <you>, $USER and %USERNAME% never match.
+#   - Behind a drive (X:, /x/ or /mnt/x/, either slash) the folder is matched
+#     in any letter case, because Windows paths are often lower-cased.
+#   - Without a drive only /Users/<name>/<more> and /home/<name>/<more> match,
+#     spelled as macOS and Linux spell them and with something under the
+#     folder, so /home/dashboard and /users/42 do not. A name with a byte
+#     outside ASCII matches without anything under it.
+# The path may follow a one-letter option (-I/home/..., -L/Users/...).
+# Excused: folder names that are not a person's (the stock list below, and
+# names that are only digits).
+hi=$(printf '\200-\377')
+first="[A-Za-z0-9_$hi]"
+later="[A-Za-z0-9_.$hi-]"
+name="$first$later*"
 sep='[\\/]+'
 anycase='([Uu][Ss][Ee][Rr][Ss]|[Hh][Oo][Mm][Ee])'
 drive="([A-Za-z]:$sep|$sep([Mm][Nn][Tt]$sep)?[A-Za-z]$sep)"
-user_path="(^|[^A-Za-z0-9_.-])($drive$anycase|$sep(Users|home))$sep$name"
-placeholder='[\\/](YOU|you|username|USERNAME|user|USER|name|NAME)$'
-scan 'path under a user folder' "$placeholder" -e "$user_path"
+under="[A-Za-z0-9_.~*{\$$hi-]"
+left='(^|[^A-Za-z0-9_.-]|-[A-Za-z])'
+user_path="$left($drive$anycase$sep$name|$sep(Users|home)$sep($name$sep$under|$later*[$hi]$later*))"
+stock_users='you|me|user|username|name|yourname|your-name|your_name|yourusername|your-username|your_username|myuser|myname|example|foo|bar|test|tester|node|runner|runneradmin|ubuntu|debian|vscode|codespace|gitpod|linuxbrew|root|app|admin|administrator|guest|shared|public|default|ec2-user|vagrant|docker|git|jenkins|circleci|travis|vsts|deploy|ci|build|nobody|www-data|pi'
+scan 'path under a user folder' "$anycase$sep($stock_users|[0-9]+)($sep.)?\$" -e "$user_path"
 
-# The same folder as Claude Code spells it in a project directory name, in any
-# letter case.
-scan 'path under a user folder' '' -e "(^|[^A-Za-z0-9])[A-Za-z]--[Uu][Ss][Ee][Rr][Ss]-$name"
+# The same folder in the dashed form the Claude Code CLI writes in project
+# directory names, in any letter case.
+scan 'path under a user folder' '' -e "(^|[^A-Za-z0-9])[A-Za-z]--[Uu][Ss][Ee][Rr][Ss]-[A-Za-z0-9_][A-Za-z0-9_.-]*"
+
+# UUID-shaped ids and session links are not searched for in binary files:
+# image and document formats carry ids of their own.
+scan_text=$tmp/text.nobin
 
 # UUID-shaped ids. Invented ids for tests and docs use the documented form
 # 00000000-0000-4000-8000-xxxxxxxxxxxx, which is excused.
@@ -341,40 +427,59 @@ hex='[0-9a-fA-F]'
 scan 'UUID-shaped id' "^[0-9]+:00000000-0000-4000-8000-$hex{12}\$" \
   -e "$hex{8}-$hex{4}-$hex{4}-$hex{4}-$hex{12}"
 
+# A link to a web session, as the Claude Code CLI writes it.
 scan 'session link' '' -e 'claude\.ai/code/session_[A-Za-z0-9]'
 
-# Secret shapes: prefixes that providers give their keys, followed by enough
-# key material that a bare prefix or a short placeholder does not match.
-# In order: Anthropic, Google, GitHub (two forms), Slack, any PEM private key,
-# AWS access key ids, JSON Web Tokens, sk- keys with a known infix, bare sk-
-# keys, Stripe-style sk_/rk_ keys, Perplexity.
+scan_text=$tmp/text
+
+# Secret shapes: prefixes that providers give their keys, at the start of a
+# word and followed by enough key material that a bare prefix or a short
+# placeholder does not match. In order: Anthropic, Google, GitHub (two forms),
+# Slack, any PEM private key, AWS access key ids, JSON Web Tokens, sk- keys
+# with a known infix, bare sk- keys, Stripe-style sk_/rk_ keys, Perplexity.
+# Excused: a value that holds a placeholder word, or the same character eight
+# times in a row (sk-xxxxxxxx...).
 edge='(^|[^A-Za-z0-9_-])'
-scan 'secret shape' '' \
-  -e 'sk-ant-[A-Za-z0-9]' \
-  -e '(^|[^A-Za-z0-9+/])AIza[0-9A-Za-z_-]{35}' \
-  -e 'gh[pousr]_[A-Za-z0-9]{20}' \
-  -e 'github_pat_[A-Za-z0-9_]{20}' \
-  -e 'xox[a-z]-[A-Za-z0-9-]{10}' \
+key='[A-Za-z0-9_-]'
+drop='/\(.\)\1\1\1\1\1\1\1/d'
+scan 'secret shape' '(example|placeholder|your[-_]|[-_]here|dummy|sample|redacted|changeme)' \
+  -e "${edge}sk-ant-$key{8,}" \
+  -e '(^|[^A-Za-z0-9+/_-])AIza[0-9A-Za-z_-]{35}' \
+  -e "${edge}gh[pousr]_[A-Za-z0-9]{20,}" \
+  -e "${edge}github_pat_[A-Za-z0-9_]{20,}" \
+  -e "${edge}xox[a-z]-[A-Za-z0-9-]{10,}" \
   -e '-----BEGIN [A-Z ]*PRIVATE KEY' \
   -e '(^|[^A-Za-z0-9+/])A[KS]IA[0-9A-Z]{16}([^A-Za-z0-9+/=]|$)' \
-  -e 'eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}' \
-  -e "${edge}sk-(proj|svcacct|admin|or-v1)-[A-Za-z0-9_-]{32,}" \
+  -e "${edge}eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}" \
+  -e "${edge}sk-(proj|svcacct|admin|or-v1)-$key{32,}" \
   -e "${edge}sk-[A-Za-z0-9]{32,}" \
   -e "${edge}[sr]k_(live|test)_[A-Za-z0-9]{20,}" \
   -e "${edge}pplx-[A-Za-z0-9]{32,}"
 
-# A database URL with a password in it. A password written as a variable or a
-# placeholder (${DB_PASS}, <password>, {password}) never matches; the stock
-# words in the allow regex are excused.
+# A database URL with a password in it: <scheme>://<user>:<password>@, the
+# scheme in any letter case. Excused: a password that is, as a whole, a
+# variable or a bracketed placeholder ($VAR, ${VAR}, $(cmd), <...>, {...},
+# {{...}}, [...], %s, %(...)s, #{...}); one of the stock words; one that holds
+# a placeholder word; and one that is the same as the user name.
 db='(postgres(ql)?|mysql|mariadb|mongodb(\+srv)?|rediss?|amqps?|mssql|sqlserver|neo4j(\+s(sc)?)?|bolt(\+s(sc)?)?)'
-stock='(password|Password|PASSWORD|passwd|pass|PASS|pwd|secret|changeme|example|test|user|username|root|admin|guest|postgres|mysql|redis|neo4j|x{3,}|\*+|\.+|%s)'
-scan 'secret shape' ":$stock@\$" -e "$db://[^/:@[:space:]]*:[^/@[:space:]<>{}\$]+@"
+db_user='[^/:@[:space:]]*'
+db_password="[^@[:space:]?#,\"'\`]+"
+variable='(\$[a-z_][a-z0-9_]*|\$\{[^}]*\}|\$\([^)]*\)|<[^>]*>|\{[^}]*\}\}?|\[[^]]*\]|%s|%\([^)]*\)s|#\{[^}]*\})'
+stock_passwords='(pass|pw|pwd|test|user|username|root|admin|guest|postgres|mysql|mariadb|mongo|mongodb|redis|rabbitmq|neo4j|sa|foo|bar|x+|\*+|\.+)'
+placeholder_words='(password|passwd|secret|changeme|example|placeholder|your)'
+drop='\|://\([^/:@]*\):\1@$|d'
+scan 'secret shape' "://[^/:@]*:($variable|$stock_passwords|.*$placeholder_words.*)@\$" \
+  -i -e "$db://$db_user:$db_password@"
+drop=
 
 # This clone's own patterns (extended regular expressions, matched without
 # regard to case), searched like the shapes above: in added lines, messages,
-# file paths and binary files. Only the matched text is printed, never the
-# patterns.
+# file paths and binary files, and also in the names of the pushed refs. Only
+# the matched text is printed, never the patterns.
 if [ -s "$tmp/private-patterns" ]; then
+  scan 'private pattern' '' -i -f "$tmp/private-patterns"
+  scan_where=$tmp/refrecords
+  scan_text=$tmp/reftext
   scan 'private pattern' '' -i -f "$tmp/private-patterns"
 fi
 

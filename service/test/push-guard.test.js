@@ -138,16 +138,58 @@ test('a path under a user folder in an added line is refused, with commit, file,
   }
 });
 
-test('without a drive, only the macOS and Linux spellings of a user folder are refused', { skip }, () => {
+// One commit per line: `refused` lines must each be refused, `passes` lines pass together.
+function eachWay(file, { refused = [], passes = [] }, label) {
   const r = repo();
-  commit(r, { 'api.md': [
-    'GET ' + userPath('', 'users', '42', 'orders'),
-    'GET ' + userPath('', 'api', 'users', 'someone'),
-    'see https://example.com' + userPath('', 'c', 'users', 'someone'),
-    'the ' + userPath('', 'Home', 'index') + ' page'
-  ].join('\n') + '\n' });
-  const out = guard(r);
-  assert.equal(out.status, 0, out.err);
+  let from = r.base;
+  if (passes.length) {
+    from = commit(r, { [file]: passes.join('\n') + '\n' });
+    const out = guard(r);
+    assert.equal(out.status, 0, `refused, but ordinary: ${out.err}`);
+  }
+  for (const text of refused) {
+    const sha = commit(r, { [file]: `${text}\n` });
+    const out = guard(r, { from });
+    assert.equal(out.status, 1, `not refused: ${text}`);
+    assert.ok(out.err.includes(`${short(r, sha)} ${file}:1: ${label}: `), out.err);
+    from = sha;
+  }
+}
+
+test('user folder: ordinary routes, service accounts and shared folders pass; a personal folder is refused', { skip }, () => {
+  const home = (...p) => userPath('', 'home', ...p);
+  const users = (...p) => userPath('', 'Users', ...p);
+  eachWay('app.txt', {
+    passes: [
+      `path: '${home('dashboard')}'`,
+      `href="${home('settings')}"`,
+      'GET ' + users('42'),
+      'GET ' + users('42', 'orders'),
+      'GET ' + userPath('', 'users', 'someone', 'orders'),
+      'WORKDIR ' + home('node', 'app'),
+      home('runner', '.npm'),
+      home('linuxbrew', '.linuxbrew', 'bin'),
+      home('vscode', 'ws'),
+      home('ubuntu', 'project'),
+      users('Shared', 'data'),
+      ['C:', 'Users', 'Public'].join('\\'),
+      ['C:', 'Users', 'Default', 'AppData'].join('\\'),
+      `"@${home('index')}"`,
+      'see https://example.com' + userPath('', 'c', 'users', 'someone'),
+      'the ' + userPath('', 'Home', 'index', 'page') + ' route'
+    ],
+    refused: [
+      home('alice', 'project'),
+      users('alice', 'Library'),
+      '-I' + home('alice', 'include'),
+      '-L' + users('alice', 'lib'),
+      ['C:', 'Users', '\u00c9mile'].join('\\'),
+      home('\u00e9mile'),
+      users('\u674e'),
+      home('\u674e', 'src'),
+      ['c:', 'users', 'alice'].join('/')
+    ]
+  }, 'path under a user folder');
 });
 
 // Each added secret shape: a value that is refused and near misses that are not.
@@ -155,15 +197,15 @@ const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const SECRET_SHAPES = {
   'AWS access key id': {
     hit: ['AK' + 'IA' + 'ABCDEFGH12345678', 'AS' + 'IA' + 'ABCDEFGH12345678'],
-    miss: ['AK' + 'IA' + 'ABCDEFGH1234', 'AK' + 'IA' + 'abcdefgh12345678', 'XAK' + 'IA' + 'ABCDEFGH12345678', 'AK' + 'IA' + 'ABCDEFGH12345678ABCD']
+    miss: ['AK' + 'IA' + 'IOSFODNN7' + 'EXAMPLE', 'AK' + 'IA' + 'ABCDEFGH1234', 'AK' + 'IA' + 'abcdefgh12345678', 'XAK' + 'IA' + 'ABCDEFGH12345678', 'AK' + 'IA' + 'ABCDEFGH12345678ABCD']
   },
   'JSON Web Token': {
-    hit: [[b64({ alg: 'HS256', typ: 'JWT' }), b64({ sub: 'service', role: 'admin' }), 'c2lnbmF0dXJl' + 'x'.repeat(20)].join('.')],
+    hit: [[b64({ alg: 'HS256', typ: 'JWT' }), b64({ sub: 'service', role: 'admin' }), 'c2lnbmF0dXJl' + 'a1B2'.repeat(5)].join('.')],
     miss: [b64({ alg: 'HS256', typ: 'JWT' }), b64({ alg: 'HS256', typ: 'JWT' }) + '.payload.signature', 'ey' + 'J.ey' + 'J.sig']
   },
   'workspace token': {
     hit: ['xox' + 'e-' + '1234567890-abc', 'xox' + 'o-' + '1234567890-abc'],
-    miss: ['xox' + 'b-' + 'short', 'xox' + '-1234567890-abc']
+    miss: ['xox' + 'b-' + 'your-token-here', 'xox' + 'b-' + 'short', 'xox' + '-1234567890-abc']
   },
   'sk- key with a known infix': {
     hit: ['sk-' + 'proj-' + 'a1B2_c3-'.repeat(5), 'sk-' + 'or-v1-' + 'a1b2c3d4'.repeat(8)],
@@ -171,11 +213,15 @@ const SECRET_SHAPES = {
   },
   'bare sk- key': {
     hit: ['sk-' + 'a1B2c3D4'.repeat(6)],
-    miss: ['sk-' + 'a1B2c3D4'.repeat(3), 'ta' + 'sk-' + 'a1B2c3D4'.repeat(6), 'sk-' + 'spinner-fading-circle-animation-delay-keyframes']
+    miss: ['sk-' + 'x'.repeat(40), 'sk-' + 'a1B2c3D4'.repeat(3), 'ta' + 'sk-' + 'a1B2c3D4'.repeat(6), 'sk-' + 'spinner-fading-circle-animation-delay-keyframes']
   },
   'sk_ or rk_ key': {
     hit: ['sk_' + 'live_' + 'a1B2c3D4'.repeat(3), 'rk_' + 'test_' + 'a1B2c3D4'.repeat(3)],
     miss: ['sk_' + 'live_' + '...', 'sk_' + 'live_' + 'YOUR_KEY', 'ta' + 'sk_' + 'live_' + 'a1B2c3D4'.repeat(3), 'sk_' + 'prod_' + 'a1B2c3D4'.repeat(3)]
+  },
+  'sk-ant- key': {
+    hit: ['sk-' + 'ant-' + 'api03-a1B2c3D4e5'],
+    miss: ['ta' + 'sk-' + 'ant-' + 'design-pro', 'sk-' + 'ant-' + 'xxxxxxxx', 'sk-' + 'ant-' + '...', 'sk-' + 'ant-' + 'your-key-here']
   },
   'pplx- key': {
     hit: ['pp' + 'lx-' + 'a1b2c3d4'.repeat(6)],
@@ -192,16 +238,28 @@ const SECRET_SHAPES = {
   'database URL with a password': {
     hit: [
       'postgres' + '://app:' + 'Tr0ub4dor3' + '@db.internal:5432/app',
+      'postgres' + '://app:' + 'Tr0$ub4dor3' + '@db/app',
+      'postgres' + '://app:' + 'Tr0/ub<4>d{o}r3' + '@db/app',
+      'POSTGRES' + '://app:' + 'Tr0ub4dor3' + '@db/app',
       'mongodb+srv' + '://svc:' + 'q9w8e7r6' + '@cluster0.example.net/x',
       'redis' + '://:' + 'q9w8e7r6' + '@cache:6379/0',
       'neo4j+s' + '://neo4j:' + 'q9w8e7r6' + '@graph.example.net'
     ],
     miss: [
       'postgres' + '://app:' + '${DB_PASS}' + '@db:5432/app',
+      'postgres' + '://app:' + '$DB_PASS' + '@db:5432/app',
       'postgres' + '://app:' + '<password>' + '@db:5432/app',
+      'postgres' + '://app:' + '{{ db_password }}'.replace(/ /g, '') + '@db:5432/app',
+      'postgres' + '://app:' + '%s' + '@db:5432/app',
       'postgres' + '://user:' + 'password' + '@localhost/app',
+      'postgres' + '://user:' + 'YOUR_PASSWORD' + '@localhost/app',
+      'postgres' + '://postgres:' + '[YOUR-PASSWORD]' + '@db.example.net:5432/postgres',
+      'postgres' + '://app:' + 'app' + '@localhost/app',
       'postgres' + '://postgres:' + 'postgres' + '@localhost:5432/test',
+      'mysql' + '://root:' + 'MySecretPw' + '@127.0.0.1/db',
+      'redis' + '://:' + 'xxxxxx' + '@cache:6379',
       'postgresql' + '://localhost:5432/app',
+      'postgresql' + '://localhost:5432/app?user=app&contact=ops@example.net',
       'redis' + '://localhost:6379/0 (ask ops@example.net)',
       'bolt' + '://localhost:7687',
       'https' + '://app:' + 'Tr0ub4dor3' + '.example.net/'
@@ -237,7 +295,7 @@ test('other built-in shapes in added lines are refused', { skip }, () => {
     'secret shape': 'sk-' + 'ant-' + 'api03abcdef',
     'secret shape 2': 'gh' + 'p_' + 'a1'.repeat(18),
     'secret shape 3': 'github_' + 'pat_' + 'a1'.repeat(11),
-    'secret shape 4': 'AI' + 'za' + 'b'.repeat(35),
+    'secret shape 4': 'AI' + 'za' + 'b1C2d'.repeat(7),
     'secret shape 5': 'xox' + 'b-' + '1234567890-abc',
     'secret shape 6': '-----BEGIN ' + 'OPENSSH PRIVATE KEY-----'
   };
@@ -400,7 +458,10 @@ test('a new ref is checked back to what the remote being pushed to already has',
   out = guard(r, { from: ZERO, remote: 'vault', url: PRIVATE_URL });
   assert.equal(out.status, 0, out.err);
   // A remote that is merely named like it, with another URL, is.
-  assert.equal(guard(r, { from: ZERO, remote: 'vault', url: 'https://example.invalid/elsewhere.git' }).status, 1);
+  const next = commit(r, { 'n.md': `next: ${winPath('/')}\n` });
+  out = guard(r, { from: ZERO, remote: 'vault', url: 'https://example.invalid/elsewhere.git' });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, next)} n.md:1:`), out.err);
 });
 
 test('a merge is checked for what it adds itself, not for what it merges', { skip }, () => {
@@ -650,4 +711,192 @@ test('the message and tagger of an annotated tag are read', { skip }, () => {
   assert.equal(guard(r, { from: ZERO, to: git(r.dir, ['rev-parse', 'refs/tags/v2']), ref: 'refs/tags/v2' }).status, 0);
   git(r.dir, ['tag', 'light']);
   assert.equal(guard(r, { from: ZERO, to: git(r.dir, ['rev-parse', 'refs/tags/light']), ref: 'refs/tags/light' }).status, 0);
+});
+
+test('the remote is found by name: a push URL rewritten by pushInsteadOf still counts as the same remote', { skip }, () => {
+  const r = repo();
+  const bare = tempDir('remote');
+  git(bare, ['init', '-q', '--bare']);
+  // Fetch URL and push URL are spelled differently and git rewrites the push.
+  git(r.dir, ['remote', 'add', 'origin', 'https://example.invalid/team/project.git']);
+  git(r.dir, ['config', `url.${bare.replace(/\\/g, '/')}.pushInsteadOf`, 'https://example.invalid/team/project.git']);
+  const pushUrl = git(r.dir, ['remote', 'get-url', '--push', 'origin']);
+  assert.notEqual(pushUrl, git(r.dir, ['remote', 'get-url', 'origin']));
+
+  const old = commit(r, { 'old.md': `long ago: ${winPath('/')}\n` });
+  git(r.dir, ['update-ref', 'refs/remotes/origin/main', old]);
+  commit(r, { 'new.md': 'clean\n' });
+  const out = guard(r, { from: ZERO, url: pushUrl });
+  assert.equal(out.status, 0, `what origin already has is not checked again: ${out.err}`);
+
+  // And through git itself: the installed hook lets a clean new branch through.
+  mkdirSync(join(r.dir, 'scripts'));
+  for (const f of ['pre-push-guard.sh', 'install-hooks.sh']) copyFileSync(join(SCRIPTS, f), join(r.dir, 'scripts', f));
+  commit(r, {}, { message: 'add the scripts' });
+  assert.equal(spawnSync('sh', ['scripts/install-hooks.sh'], { cwd: r.dir, env: env() }).status, 0);
+  const push = spawnSync('git', ['push', '-q', 'origin', 'HEAD:refs/heads/topic'], { cwd: r.dir, env: env(), encoding: 'utf8' });
+  assert.equal(push.status, 0, push.stderr);
+});
+
+test('public-remotes: what a listed remote has counts as published for a push to any remote', { skip }, () => {
+  const r = repo();
+  git(r.dir, ['remote', 'add', 'origin', PUBLIC_URL]);            // the fork being pushed to
+  git(r.dir, ['remote', 'add', 'upstream', OTHER_URL]);
+  const old = commit(r, { 'old.md': `upstream history: ${winPath('/')}\n` });
+  git(r.dir, ['update-ref', 'refs/remotes/upstream/main', old]);
+  commit(r, { 'new.md': 'clean\n' });
+
+  let out = guard(r, { from: ZERO });
+  assert.equal(out.status, 1, 'by default only the remote being pushed to counts');
+
+  writeFileSync(join(r.hooks, 'public-remotes'), `# the project everyone forks\r\n${OTHER_URL}\r\n`);
+  out = guard(r, { from: ZERO });
+  assert.equal(out.status, 0, out.err);
+  assert.equal(guard(r).status, 0, 'an existing ref too');
+
+  // A commit of my own on top is still checked.
+  const own = commit(r, { 'mine.md': `mine: ${winPath('/')}\n` });
+  out = guard(r, { from: ZERO });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, own)} mine.md:1:`), out.err);
+  assert.ok(!out.err.includes('old.md'), out.err);
+});
+
+test('a very long single line is read in bounded time', { skip }, () => {
+  const r = repo();
+  const filler = 'var a=function(b){return b+1};'.repeat(35000);       // a little over 1 MB, no newline
+  commit(r, { 'dist/app.min.js': filler });
+  let started = Date.now();
+  let out = guard(r);
+  assert.equal(out.status, 0, out.err);
+  assert.ok(Date.now() - started < 30000, `took ${Date.now() - started} ms`);
+
+  const sha = commit(r, { 'dist/app.min.js': filler + `/* ${userPath('', 'home', 'someone', 'x')} */` + filler });
+  started = Date.now();
+  out = guard(r, { from: git(r.dir, ['rev-parse', 'HEAD~1']) });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, sha)} dist/app.min.js:1: path under a user folder`), out.err);
+  assert.ok(Date.now() - started < 30000, `took ${Date.now() - started} ms`);
+});
+
+test('a signal removes the temporary files', { skip: skip || (process.platform === 'win32' ? 'no POSIX signals' : false) }, async () => {
+  const { spawn } = await import('node:child_process');
+  const r = repo();
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    const child = spawn('sh', [GUARD, 'origin', PUBLIC_URL], { cwd: r.dir, env: env(), stdio: ['pipe', 'ignore', 'ignore'] });
+    await new Promise(res => setTimeout(res, 500));                    // it is now waiting for the list of refs
+    assert.equal(readdirSync(SCRATCH).length, 1, 'the temporary directory exists while it runs');
+    child.kill(signal);
+    child.stdin.end();
+    const code = await new Promise(res => child.on('close', res));
+    assert.notEqual(code, 0, signal);
+    assert.deepEqual(readdirSync(SCRATCH), [], signal);
+  }
+});
+
+test('the reader\'s git configuration does not change what is read', { skip }, () => {
+  // log.showRoot=false: the content of a root commit is still read.
+  const dir = tempDir('rootrepo');
+  git(dir, ['init', '-q']);
+  git(dir, ['config', 'core.autocrlf', 'false']);
+  const r = { dir, hooks: join(dir, '.git', 'hooks') };
+  mkdirSync(r.hooks, { recursive: true });
+  const root = commit(r, { 'notes.md': `see ${winPath('/')}\n` }, { message: 'first' });
+  for (const [key, value] of [['log.showRoot', 'false'], ['diff.noprefix', 'true'], ['diff.mnemonicPrefix', 'true'], ['color.ui', 'always'], ['diff.renames', 'copies'], ['log.showSignature', 'true'], ['format.pretty', 'oneline'], ['core.quotePath', 'true'], ['diff.external', 'false']]) {
+    git(dir, ['config', key, value]);
+  }
+  const out = guard(r, { from: ZERO, to: root });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, root)} notes.md:1: path under a user folder`), out.err);
+});
+
+test('log.showSignature: what git prints ahead of a commit with a signature does not shift the e-mail check', { skip }, () => {
+  const r = repo();
+  const personal = ['Someone', 'mail.example.org'].join('@');
+  writeFileSync(join(r.hooks, 'private-emails'), '@mail\\.example\\.org$\n');
+  commit(r, { 'a.txt': 'fine\n' }, { extraEnv: { GIT_COMMITTER_EMAIL: personal } });
+
+  // The same commit with a signature header. No key is involved: the header is
+  // plain text, and a stand-in verifier prints what a real one would.
+  const raw = spawnSync('git', ['cat-file', 'commit', 'HEAD'], { cwd: r.dir, env: env(), encoding: 'utf8' }).stdout;
+  const sig = ['gpgsig -----BEGIN PGP SIGNATURE-----', ' ', ' c3RhbmQtaW4=', ' -----END PGP SIGNATURE-----'].join('\n');
+  const obj = spawnSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
+    cwd: r.dir, env: env(), encoding: 'utf8', input: raw.replace('\n\n', `\n${sig}\n\n`)
+  });
+  assert.equal(obj.status, 0, obj.stderr);
+  const sha = obj.stdout.trim();
+  git(r.dir, ['update-ref', 'HEAD', sha]);
+  const verifier = join(tempDir('verifier'), 'verify.sh');
+  writeFileSync(verifier, [
+    '#!/bin/sh',
+    "echo 'stand-in: signature line one' >&2",
+    "echo 'stand-in: signature line two' >&2",
+    "echo '[GNUPG:] GOODSIG 0000000000000000 Stand In'",
+    ''
+  ].join('\n'), { mode: 0o755 });
+  git(r.dir, ['config', 'gpg.program', verifier.replace(/\\/g, '/')]);
+  git(r.dir, ['config', 'log.showSignature', 'true']);
+  const plain = git(r.dir, ['log', '-1', '--format=%ae']);
+  assert.ok(plain.split('\n').length > 1, `with the setting on, git prints signature lines ahead of the fields: ${plain}`);
+
+  const out = guard(r);
+  assert.equal(out.status, 1, out.err);
+  assert.ok(out.err.includes(`${short(r, sha)} committer e-mail matches the local private-emails list: ${personal}`), out.err);
+  assert.ok(!out.err.includes('author e-mail'), out.err);
+});
+
+test('binary files are searched for secrets and private patterns, not for ids', { skip }, () => {
+  const r = repo();
+  const png = (text) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]), Buffer.from(text), Buffer.from([0, 0, 0, 0])]);
+  const withId = commit(r, { 'logo.png': png(`xmp.did:${randomUUID()} https://claude.ai/code/` + 'session_' + '01ABCDEF') });
+  let out = guard(r);
+  assert.equal(out.status, 0, out.err);
+
+  const sha = commit(r, { 'logo.png': png('key=' + 'gh' + 'p_' + 'a1'.repeat(18)) });
+  out = guard(r, { from: withId });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, sha)} logo.png (binary file): secret shape: `), out.err);
+});
+
+test('a pure rename is judged on its new path, not on the content it carries along', { skip }, () => {
+  const r = repo();
+  writeFileSync(join(r.hooks, 'private-patterns'), 'zebra[- ]?project\n');
+  const old = commit(r, { 'docs/old name.md': `published long ago: ${winPath('/')}\n${randomUUID()}\n`, 'art/logo.bin': Buffer.concat([Buffer.from([0, 1]), Buffer.from(userPath('', 'home', 'someone', 'x'))]) });
+  git(r.dir, ['mv', 'docs/old name.md', 'docs/new-name.md']);
+  git(r.dir, ['mv', 'art/logo.bin', 'art/mark.bin']);
+  const moved = commit(r, { 'other.bin': Buffer.from([0, 1, 2]) }, { message: 'move two files' });
+  let out = guard(r, { from: old });
+  assert.equal(out.status, 0, out.err);
+
+  // A rename that also edits the file is read like any change; a new name is searched.
+  git(r.dir, ['mv', 'docs/new-name.md', 'docs/zebra-project.md']);
+  const named = commit(r, {}, { message: 'rename again' });
+  out = guard(r, { from: moved });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, named)} docs/zebra-project.md (file path): private pattern: zebra-project`), out.err);
+  assert.equal(out.err.split('\n').filter(l => l.includes(short(r, named))).length, 1, out.err);
+});
+
+test('the names of pushed branches and tags are matched against the private patterns', { skip }, () => {
+  const r = repo();
+  writeFileSync(join(r.hooks, 'private-patterns'), 'zebra[- ]?project\n');
+  commit(r, { 'a.txt': 'fine\n' });
+  let out = guard(r, { ref: 'refs/heads/feature/ZebraProject-login' });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes('refs/heads/feature/ZebraProject-login (ref name): private pattern: ZebraProject'), out.err);
+  out = guard(r, { from: ZERO, ref: 'refs/tags/zebra-project-1.0' });
+  assert.equal(out.status, 1);
+  assert.equal(guard(r, { ref: 'refs/heads/feature/login' }).status, 0);
+
+  // Deleting such a branch publishes nothing.
+  const del = spawnSync('sh', [GUARD, 'origin', PUBLIC_URL], { cwd: r.dir, env: env(), encoding: 'utf8', input: `(delete) ${ZERO} refs/heads/zebra-project ${r.base}\n` });
+  assert.equal(del.status, 0, del.stderr);
+});
+
+test('a hit in a file whose name holds a space is reported with its line number', { skip }, () => {
+  const r = repo();
+  const sha = commit(r, { 'my notes.md': `one\nsee ${winPath('/')}\n` });
+  const out = guard(r);
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, sha)} my notes.md:2: path under a user folder`), out.err);
 });
