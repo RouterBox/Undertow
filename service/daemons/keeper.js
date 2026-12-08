@@ -223,15 +223,44 @@ function noteKind(e, sessionId, result) {
   return result;
 }
 
+// A folder path or a pattern as it is compared: lower case, '/' for either
+// separator, no trailing separator. So 'agent-runs/bot1', 'agent-runs\\bot1'
+// and 'agent-runs/bot1/' all match the same folders, whichever way the
+// session's cwd is written. Anything that is not a non-empty string is ''.
+function normPath(v) {
+  return typeof v === 'string' ? v.toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '') : '';
+}
+
 function cwdRuleTier(cwd) {
-  if (!cwd) return null;
-  const lower = String(cwd).toLowerCase();
+  const where = normPath(cwd);
+  if (!where) return null;
   for (const rule of config.cwdRules || []) {
-    if (rule.pattern && lower.includes(String(rule.pattern).toLowerCase())) {
+    const needle = normPath(rule?.pattern);
+    if (needle && where.includes(needle)) {
       return VALID_TIERS.has(rule.tier) ? rule.tier : 'drone';
     }
   }
   return null;
+}
+
+// The agentCwdPatterns entry this cwd matches, or null.
+function agentCwdPattern(cwd) {
+  const where = normPath(cwd);
+  if (!where) return null;
+  for (const p of config.agentCwdPatterns || []) {
+    const needle = normPath(p);
+    if (needle && where.includes(needle)) return p;
+  }
+  return null;
+}
+
+// A cwd that matches an agent pattern is remembered on the ledger entry: once
+// any event of a session came from an agent folder, the session stays an agent
+// session whatever folder later (or earlier) events name.
+function noteAgentCwd(e, cwd) {
+  const p = agentCwdPattern(cwd);
+  if (p && e && e.agentByCwd !== p) { e.agentByCwd = p; dirty = true; }
+  return p;
 }
 
 // A service-side default for sessions that declare nothing. Stock Claude Code
@@ -245,6 +274,7 @@ function defaultTier() {
 }
 
 function getEntry(sessionId, cwd, explicitTier) {
+  if (typeof cwd !== 'string' || !cwd) cwd = null; // anything else is not a folder: never stored
   let e = ledger.get(sessionId);
   if (!e) {
     const ruled = VALID_TIERS.has(explicitTier) ? explicitTier : (cwdRuleTier(cwd) || defaultTier());
@@ -270,6 +300,7 @@ function getEntry(sessionId, cwd, explicitTier) {
     if (!e.cwd && cwd) { e.cwd = cwd; dirty = true; }
     e.lastSeen = now();
   }
+  noteAgentCwd(e, cwd);
   return e;
 }
 
@@ -466,7 +497,11 @@ const keeper = {
     logFn('keeper', 'info', `session ${String(sessionId).slice(0, 8)} flagged as agent (${e.agentFlag})`);
   },
 
-  /** Is this an agent session, and why. No side effects, no inference from behaviour. */
+  /**
+   * Is this an agent session, and why. No inference from behaviour. Its only
+   * side effect: a cwd that matches an agent pattern is remembered on the
+   * session's ledger entry (noteAgentCwd), so the answer stays 'agent'.
+   */
   isAgentSession(sessionId, cwd) {
     if (!config.enabled) return { agent: false, why: 'keeper disabled' };
     const e = ledger.get(sessionId);
@@ -474,11 +509,11 @@ const keeper = {
     // Either cwd is enough: the one the request names, or the one the ledger
     // recorded when the session was first seen. The request's cwd is whatever
     // the caller sends, so it can add a match but never take the ledger's away.
-    const where = [cwd, e && e.cwd].filter(Boolean).map(v => String(v).toLowerCase());
-    for (const p of config.agentCwdPatterns || []) {
-      const needle = p ? String(p).toLowerCase() : '';
-      if (needle && where.some(w => w.includes(needle))) return { agent: true, why: `cwd matches "${p}"` };
-    }
+    // An earlier match counts while its pattern is still configured (removing
+    // the pattern takes the session out again, like every other session).
+    const p = noteAgentCwd(e, cwd) || agentCwdPattern(e && e.cwd)
+      || (e && (config.agentCwdPatterns || []).includes(e.agentByCwd) ? e.agentByCwd : null);
+    if (p) return { agent: true, why: `cwd matches "${p}"` };
     return { agent: false, why: 'not flagged' };
   },
 

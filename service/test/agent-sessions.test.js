@@ -281,6 +281,20 @@ test('keeper: a cwd pattern marks an agent that is on no roster; neither means n
   assert.equal(keeper.isAgentSession(`ag-busy-${RUN}`, 'C:/work/other').agent, false);
 });
 
+test('keeper: folder patterns match whichever way the path separators are written, with or without a trailing one', () => {
+  const cwds = ['C:\\work\\agent-runs\\bot1', 'C:/work/agent-runs/bot1', '/work/agent-runs/bot1/', 'C:\\work\\Agent-Runs\\bot1\\repo'];
+  for (const pattern of ['agent-runs/bot1', 'agent-runs\\bot1', 'agent-runs/bot1/', 'agent-runs\\bot1\\']) {
+    initKeeper({ agentCwdPatterns: [pattern], cwdRules: [{ pattern, tier: 'off' }] });
+    cwds.forEach((cwd, i) => {
+      assert.equal(keeper.isAgentSession(`ag-sep-${RUN}-${pattern.length}-${i}`, cwd).agent, true, `${pattern} matches ${cwd}`);
+      assert.equal(keeper.cwdIsOff(cwd), true, `cwd rule ${pattern} matches ${cwd}`);
+    });
+    assert.equal(keeper.isAgentSession(`ag-sep-no-${RUN}`, 'C:\\work\\agent-runs\\bot2').agent, false);
+    assert.equal(keeper.cwdIsOff('C:/work/other'), false);
+  }
+  initKeeper({});
+});
+
 // --- Dreamer ---
 
 const INSIGHT = { name: 'Gate design', node_type: 'insight', flash_summary: 'One run at a time', body: 'Two sentences of body. Enough to pass.' };

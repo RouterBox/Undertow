@@ -499,6 +499,43 @@ test('the request cwd cannot take the ledger cwd away: an agent by its ledger cw
   assert.equal((await canRelease(keeper, late, { cwd: '/srv/other/project' })).ok, false);
 });
 
+test('a match on an agent folder is remembered: ordinary folder first, agent folder later, an agent from then on', async () => {
+  // No roster. The session starts in an ordinary folder...
+  const sid = id('rel-sticky');
+  hookSession(sid, '/srv/other/project');
+  assert.deepEqual(await canRelease(keeper, sid), { ok: true, reason: null });
+  // ...and a later hook reports the agent folder.
+  keeper.recordPrompt(sid, '/srv/RobotYard/app', null, `a later prompt from ${sid}`);
+  // From then on it is an agent session, also for a request that names no cwd or another one.
+  for (const cwd of [null, undefined, '/srv/other/project']) {
+    const r = await canRelease(keeper, sid, { cwd });
+    assert.equal(r.ok, false, `release refused (cwd ${cwd})`);
+    assert.match(r.reason, /agent session \(cwd matches "RobotYard"\)/);
+  }
+  const d = await keeper.declareHuman(sid, undefined, undefined);
+  assert.equal(d.ok, false);
+  assert.match(d.reason, /it cannot be declared human/);
+  assert.equal(keeper.sessionKind(sid).kind, 'agent', 'as the snapshot lists it');
+  // The same when the agent folder is only ever named by a tool event (ingest), not a prompt.
+  const byIngest = id('rel-sticky-ingest');
+  hookSession(byIngest, '/srv/other/project');
+  await keeper.ingestDecision(byIngest, '/srv/RobotYard/app');
+  assert.equal((await canRelease(keeper, byIngest)).ok, false);
+  // A cwd that is not a string is not a folder: it is not stored and does not block learning the real one.
+  const odd = id('rel-sticky-odd');
+  keeper.register(odd, { path: '/srv/other/project' }, null);
+  assert.ok(keeper.snapshot().sessions.every(s => s.cwd === null || typeof s.cwd === 'string'));
+  hookSession(odd, '/srv/RobotYard/app');
+  assert.equal((await canRelease(keeper, odd)).ok, false);
+  // Removing the pattern takes such a session out again.
+  keeper.init({ daemonConfig: {} });
+  try {
+    assert.deepEqual(await canRelease(keeper, sid), { ok: true, reason: null });
+  } finally {
+    keeper.init({ daemonConfig: BASE_CFG });
+  }
+});
+
 test('declaring a session human asks the roster first: refused when listed or when the roster does not answer', async () => {
   keeper.init({ daemonConfig: { ...BASE_CFG, agentRosters: ['http://roster/'] } });
   try {
