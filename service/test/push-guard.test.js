@@ -175,6 +175,9 @@ test('user folder: ordinary routes, service accounts and shared folders pass; a 
       ['C:', 'Users', 'Public'].join('\\'),
       ['C:', 'Users', 'Default', 'AppData'].join('\\'),
       `"@${home('index')}"`,
+      `import Hero from '@${home('components', 'Hero')}'`,
+      `import list from '~${home('features', 'list')}'`,
+      'GET ' + userPath('', 'api', 'v', 'users', 'someone', 'orders'),
       'see https://example.com' + userPath('', 'c', 'users', 'someone'),
       'the ' + userPath('', 'Home', 'index', 'page') + ' route'
     ],
@@ -736,6 +739,14 @@ test('the remote is found by name: a push URL rewritten by pushInsteadOf still c
   assert.equal(spawnSync('sh', ['scripts/install-hooks.sh'], { cwd: r.dir, env: env() }).status, 0);
   const push = spawnSync('git', ['push', '-q', 'origin', 'HEAD:refs/heads/topic'], { cwd: r.dir, env: env(), encoding: 'utf8' });
   assert.equal(push.status, 0, push.stderr);
+
+  // The same repository under a second remote, spelled as a file:// URL.
+  const fileUrl = 'file://' + (bare.startsWith('/') ? '' : '/') + bare.replace(/\\/g, '/');
+  git(r.dir, ['remote', 'add', 'same', fileUrl]);
+  git(r.dir, ['fetch', '-q', 'same']);
+  commit(r, { 'more.md': 'clean\n' });
+  const again = spawnSync('git', ['push', '-q', 'same', 'HEAD:refs/heads/topic-two'], { cwd: r.dir, env: env(), encoding: 'utf8' });
+  assert.equal(again.status, 0, again.stderr);
 });
 
 test('public-remotes: what a listed remote has counts as published for a push to any remote', { skip }, () => {

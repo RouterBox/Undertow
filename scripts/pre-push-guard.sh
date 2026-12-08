@@ -296,7 +296,7 @@ while read -r commit <&3; do
     if [ "$parents" = 1 ]; then
       case $line in
         '+'*)
-          printf '%s %s:%s%s%s\n' "$short" "$file" "$ln" "$tab" "${line#?}" >> "$tmp/records"
+          printf '%s %s:%s%s%s\n' "$short" "$file" "$ln" "$tab" "${line#?}"
           ln=$((ln + 1)) ;;
         '-'*) ;;
         *) ln=$((ln + 1)) ;;
@@ -318,12 +318,12 @@ while read -r commit <&3; do
     if [ "$minus" = 1 ]; then
       :
     elif [ "$plus" = 1 ]; then
-      printf '%s %s:%s%s%s\n' "$short" "$file" "$ln" "$tab" "$rest" >> "$tmp/records"
+      printf '%s %s:%s%s%s\n' "$short" "$file" "$ln" "$tab" "$rest"
       ln=$((ln + 1))
     else
       ln=$((ln + 1))
     fi
-  done < "$tmp/diff"
+  done < "$tmp/diff" >> "$tmp/records"
 
   # Files git does not diff as text (binary content, UTF-16 text, files with
   # the -diff attribute) have no added lines above. Their whole new content is
@@ -340,8 +340,8 @@ while read -r commit <&3; do
         || refuse "cannot read the binary file $path of commit $commit"
       tr -d '\000' < "$tmp/blob.raw" > "$tmp/blob" || refuse 'tr failed'
       while IFS= read -r line || [ -n "$line" ]; do
-        printf '%s %s (binary file)%s%s\n' "$short" "$path" "$tab" "$line" >> "$tmp/records"
-      done < "$tmp/blob"
+        printf '%s %s (binary file)%s%s\n' "$short" "$path" "$tab" "$line"
+      done < "$tmp/blob" >> "$tmp/records"
     done 4< "$tmp/binary"
   fi
 done 3< "$tmp/commits"
@@ -397,7 +397,9 @@ scan() {
 #     spelled as macOS and Linux spell them and with something under the
 #     folder, so /home/dashboard and /users/42 do not. A name with a byte
 #     outside ASCII matches without anything under it.
-# The path may follow a one-letter option (-I/home/..., -L/Users/...).
+# The path may follow a one-letter option (-I/home/..., -L/Users/...). It is
+# not matched inside a longer word or URL, nor behind "@" or "~", which import
+# aliases use (@/home/components/x).
 # Excused: folder names that are not a person's (the stock list below, and
 # names that are only digits).
 hi=$(printf '\200-\377')
@@ -408,7 +410,7 @@ sep='[\\/]+'
 anycase='([Uu][Ss][Ee][Rr][Ss]|[Hh][Oo][Mm][Ee])'
 drive="([A-Za-z]:$sep|$sep([Mm][Nn][Tt]$sep)?[A-Za-z]$sep)"
 under="[A-Za-z0-9_.~*{\$$hi-]"
-left='(^|[^A-Za-z0-9_.-]|-[A-Za-z])'
+left='(^|[^A-Za-z0-9_.@~-]|-[A-Za-z])'
 user_path="$left($drive$anycase$sep$name|$sep(Users|home)$sep($name$sep$under|$later*[$hi]$later*))"
 stock_users='you|me|user|username|name|yourname|your-name|your_name|yourusername|your-username|your_username|myuser|myname|example|foo|bar|test|tester|node|runner|runneradmin|ubuntu|debian|vscode|codespace|gitpod|linuxbrew|root|app|admin|administrator|guest|shared|public|default|ec2-user|vagrant|docker|git|jenkins|circleci|travis|vsts|deploy|ci|build|nobody|www-data|pi'
 scan 'path under a user folder' "$anycase$sep($stock_users|[0-9]+)($sep.)?\$" -e "$user_path"

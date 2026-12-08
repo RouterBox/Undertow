@@ -12,6 +12,8 @@ This copies the script to `<git dir>/hooks/pre-push`. Linked worktrees share tha
 
 It needs git, a POSIX shell, `grep`, `sed`, `sort` and `tr` (Git Bash on Windows has them).
 
+While it runs it keeps the text it is checking in a directory of its own under `$TMPDIR` (or `/tmp`), readable only by you. The directory is removed when the script ends, also when it is interrupted (HUP, INT, TERM). The automated test for that runs on Linux and macOS only: on Windows the test runner cannot deliver a signal to the shell.
+
 The tracked script holds only generic shapes. It names no person, organisation, project or host; anything of that kind belongs in the [local files](#local-files) of your own clone. Your own git configuration (signature display, diff drivers, colours, prefixes, rename detection) does not change what it reads.
 
 ## What it checks
@@ -56,7 +58,7 @@ Refused:
 Not refused:
 
 - without a drive, a path with nothing under the folder (`/home/dashboard`, `/users/42`, `"@/home/index"`) and any other letter case (`/users/<name>/orders`);
-- a path that is part of a longer word or URL (`https://example.com/home/<name>/x`);
+- a path that is part of a longer word or URL (`https://example.com/home/<name>/x`, `src/home/<name>/x`), or that follows `@` or `~`, as import aliases do (`@/home/components/Hero`);
 - a folder name that is only digits;
 - a folder name on the stock list, in any letter case: `you`, `me`, `user`, `username`, `name`, `yourname`, `your-name`, `your_name`, `yourusername`, `your-username`, `your_username`, `myuser`, `myname`, `example`, `foo`, `bar`, `test`, `tester`, `node`, `runner`, `runneradmin`, `ubuntu`, `debian`, `vscode`, `codespace`, `gitpod`, `linuxbrew`, `root`, `app`, `admin`, `administrator`, `guest`, `shared`, `public`, `default`, `ec2-user`, `vagrant`, `docker`, `git`, `jenkins`, `circleci`, `travis`, `vsts`, `deploy`, `ci`, `build`, `nobody`, `www-data`, `pi`;
 - anything that is not a name: `/home/<you>`, `$HOME`, `%USERPROFILE%`.
@@ -168,6 +170,7 @@ Several hashes are separated by commas. A listed commit is not checked at all, a
   - Without a drive, a folder with nothing under it is not refused (unless the name has a character outside ASCII), and neither is `/users/` or `/Home/` in another letter case.
   - A real folder whose name is on the stock list, or only digits, is not refused.
   - A route with a further segment under it (`/home/<section>/<page>`) is refused, and so is any example name that is not on the stock list. Use `<name>` in documentation.
+  - A path that starts with a one-letter segment followed by `users` or `home` (`/s/users/<name>`) is read as a path behind a drive, and refused.
   - The dashed project-directory form is recognised only with a drive letter and an ASCII name.
 - Secret shapes cover the forms listed above and nothing else. A real key that happens to hold an excused word, or the same character eight times in a row, is not refused.
 - Database URLs: a password that holds whitespace, `@`, `?`, `#`, a comma or a quote is not recognised, and a real password that is a stock word, holds a placeholder word or equals the user name is not refused. Text that looks like `<scheme>://<host>:<port>/...@` with no space before the `@` is refused.
