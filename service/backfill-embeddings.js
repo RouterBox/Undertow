@@ -14,8 +14,9 @@
  */
 
 import dotenv from 'dotenv';
-import { fileURLToPath, pathToFileURL } from 'url';
+import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
+import { realpathSync } from 'fs';
 import neo4j from 'neo4j-driver';
 import { getEmbeddings, isAvailable } from './embeddings.js';
 import { livePredicate } from './namespaces.js';
@@ -132,8 +133,26 @@ async function main() {
   }
 }
 
+/**
+ * True when the file at `metaUrl` is the script node was started with
+ * (`argv1`). Real paths are compared, so it holds when the script is reached
+ * through a symlink or a junction, in another letter case on a
+ * case-insensitive file system, or named without its extension.
+ */
+export function isMainModule(argv1, metaUrl) {
+  if (typeof argv1 !== 'string' || !argv1) return false;
+  const real = (p) => {
+    try { return realpathSync.native(p); } catch { return null; }
+  };
+  const self = real(fileURLToPath(metaUrl));
+  if (!self) return false;
+  const same = (p) => p !== null && (p === self || (process.platform === 'win32' && p.toLowerCase() === self.toLowerCase()));
+  // node resolves a script named without its extension by trying these.
+  return [argv1, `${argv1}.js`, `${argv1}.mjs`].some(candidate => same(real(candidate)));
+}
+
 // Run only as a script, so the module can be imported (by a test) without connecting.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMainModule(process.argv[1], import.meta.url)) {
   main().catch(e => {
     console.error(e);
     process.exit(1);
