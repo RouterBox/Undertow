@@ -464,6 +464,24 @@ function parseErrorShape(e) {
   return `${name} at position ${at ? at[1] : 'unknown'}`;
 }
 
+// True when the live neuron `name` was created after `at` (epoch milliseconds),
+// or when that cannot be read. False when it is older or does not exist.
+async function changedSince({ runCypher, name, ns, at, log }) {
+  if (typeof name !== 'string' || !name) return false;
+  try {
+    const rows = await runCypher(
+      `MATCH (n:Neuron {name: $name})
+       WHERE ${nsPredicate('n')} AND n.superseded IS NULL
+       RETURN n.created_at > datetime({epochMillis: toInteger($at)}) AS newer LIMIT 1`,
+      { name, ns, at }
+    );
+    return rows?.[0]?.newer === true;
+  } catch (e) {
+    log('summarize', 'warn', `could not check whether a neuron changed since the turn: ${e.message}`);
+    return true;
+  }
+}
+
 // Which flash entries a Stop judges (see handleSummarize).
 const TURN_START_SLACK_MS = 5 * 1000;
 const UNDATED_TURN_WINDOW_MS = 10 * 60 * 1000;
@@ -680,9 +698,20 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // is kept as a new insight under the name it gave, written by the insight
   // loop below with that loop's checks, and the count is logged.
   if (!agentSession && !holdAll && Array.isArray(parsed.updates) && parsed.updates.length) {
+    //
+    // A turn whose model call was retried is applied late, up to about 45
+    // minutes after its Stop. If the neuron it names got a new version in the
+    // meantime (a supersession makes a new neuron under the name), the late
+    // update holds the older knowledge and is not applied. When the check itself
+    // fails the update is not applied either: it cannot be shown to be safe.
     let unresolved = 0;
+    let stale = 0;
     for (const upd of parsed.updates) {
       if (!upd || typeof upd !== 'object') continue;
+      if (retried && await changedSince({ runCypher, name: upd.existing_name, ns, at: stopAt, log })) {
+        stale++;
+        continue;
+      }
       const superseded = await supersedeNeuron({
         runCypher, callAnthropic, randomUUID, log,
         name: upd.existing_name, ns,
@@ -702,6 +731,9 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
           flash_summary: upd.flash_summary, body: upd.body, event_date: upd.event_date
         }];
       }
+    }
+    if (stale) {
+      log('summarize', 'warn', `${stale} of ${parsed.updates.length} update(s) from a retried turn not applied: the neuron changed after the turn's Stop`);
     }
     if (unresolved) {
       log('summarize', 'warn', `${unresolved} of ${parsed.updates.length} update(s) not applied: no live neuron has the name given; kept as new insight(s)`);
