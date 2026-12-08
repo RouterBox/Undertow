@@ -745,10 +745,26 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // update is held too, as a carrier neuron that names its target and is
   // applied as the usual supersession when a person releases it (held.js).
   // A session in its own namespace is already apart.
+  // A held update is applied on release to the live neuron it names, so it is
+  // made only for a name that was listed for the summarizer (flashNeuronNames),
+  // the same rule as for an update applied at once (below): any other name is a
+  // guess, and a guess that happens to match a live neuron must not replace it
+  // when someone releases the carrier. An update that names no listed neuron is
+  // offered as a new insight instead, which is held like the turn's others.
   const holdAll = holdUnknown && !agentSession && !ns;
-  if (holdAll && parsed.updates?.length) {
+  const fromUpdates = new Set(); // the insights offered in place of an update
+  if (holdAll && Array.isArray(parsed.updates) && parsed.updates.length) {
     for (const upd of parsed.updates) {
       if (!upd?.existing_name) continue;
+      if (!flashNeuronNames.includes(upd.existing_name)) {
+        const offered = {
+          name: upd.existing_name, node_type: 'fact',
+          flash_summary: upd.flash_summary, body: upd.body, event_date: upd.event_date
+        };
+        fromUpdates.add(offered);
+        parsed.insights = [...(Array.isArray(parsed.insights) ? parsed.insights : []), offered];
+        continue;
+      }
       const uid = randomUUID();
       await runCypher(`
           CREATE (n:Neuron {
@@ -786,7 +802,6 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // correction this session already kept. It is NOT compared with the neuron
   // it corrects: a correction always overlaps that neuron, so that comparison
   // would drop every correction.
-  const fromUpdates = new Set(); // the insights offered in place of an update
   const updateFate = { kept: 0, nameTaken: 0, repeat: 0, unusable: 0, failed: 0 };
   if (!agentSession && !holdAll && Array.isArray(parsed.updates) && parsed.updates.length) {
     //
