@@ -169,11 +169,11 @@ export function isConnectionError(e) {
 
 // --- Model call status ---
 //
-// A request the provider REJECTS (HTTP 400, 401, 403, 404 or 422: unknown
-// model id, a parameter the backend refuses, a bad key) fails the same way on
+// A request the provider REJECTS (HTTP 400, 401, 402, 403, 404, 413 or 422:
+// unknown model id, a parameter the backend refuses, a bad key) fails the same way on
 // every call, and the callers only see null. So it is made loud here: one
-// error line per model and status, repeated at most every REJECTION_LOG_MS
-// with the number of failures in between, and a per-model record a health
+// error line per model, repeated at most every REJECTION_LOG_MS with the
+// number of failures in between (whatever their status), and a per-model record a health
 // endpoint can show (getLLMStatus). Any other HTTP error (408, 500, 502, 503,
 // 504, ...) is the provider's trouble, not the configuration's: it gets a
 // shorter line under the same limit and is recorded as 'unreachable', as are a
@@ -181,25 +181,42 @@ export function isConnectionError(e) {
 // retry. Nothing of the request is logged, and anything in the provider's
 // message that looks like a key or a token is removed.
 const REJECTION_LOG_MS = 10 * 60_000;
-const REJECTED_STATUSES = new Set([400, 401, 403, 404, 422]);
+const REJECTED_STATUSES = new Set([400, 401, 402, 403, 404, 413, 422]);
 const modelStatus = new Map(); // model id -> see modelEntry
 
 function modelEntry(model) {
   if (!modelStatus.has(model)) {
-    modelStatus.set(model, { ok: 0, rejected: 0, unreachable: 0, lastOkAt: null, lastRejection: null, lastUnreachable: null, last: null, loggedAt: -Infinity, loggedStatus: null, unlogged: 0 });
+    modelStatus.set(model, { ok: 0, rejected: 0, unreachable: 0, lastOkAt: null, lastRejection: null, lastUnreachable: null, last: null, needsFix: false, logged: {} });
   }
   return modelStatus.get(model);
 }
 
 /** A provider's message with anything that looks like a credential removed, cut to 200 characters. */
 export function safeDetail(text) {
-  return String(text || '')
+  return String(text ?? '')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [redacted]')
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '[redacted]')
-    .replace(/((?:api[-_ ]?key|token|secret|password|authorization)["']?\s*[:=]\s*["']?)(?!\[redacted\]|Bearer |Basic )[^\s"',;]{6,}/gi, '$1[redacted]')
+    // user:password@ in a URL
+    .replace(/(:\/\/)[^\s/@:]+:[^\s/@]+@/g, '$1[redacted]@')
+    // JWTs, with or without a signature part
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?/g, '[redacted]')
+    // ?key=..., &api_key=..., &token=... in a URL, whatever the length
+    .replace(/([?&](?:[a-z_-]*key|[a-z_-]*token|[a-z_-]*secret|password|sig|signature)=)[^&\s"'#]+/gi, '$1[redacted]')
+    .replace(/((?:api[-_ ]?key|token|secret|password|authorization)["']?\s*[:=]\s*["']?)(?!\[redacted\]|Bearer |Basic )[^\s"',;&]{6,}/gi, '$1[redacted]')
+    // tokens known by their prefix, however short
+    .replace(/\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA)[A-Za-z0-9_-]{4,}/g, '[redacted]')
     .replace(/\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{12,}/g, '[redacted]')
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted]')
     .slice(0, 200);
+}
+
+// What a provider threw, made safe to read: an object (a provider may throw
+// null or a string), a numeric status even when it arrived as "503", and a
+// message that is a string.
+function readThrown(thrown) {
+  const e = thrown && typeof thrown === 'object' ? thrown : new Error(thrown == null ? 'the provider threw no error object' : String(thrown));
+  const status = typeof e.status === 'string' && /^\s*\d{3}\s*$/.test(e.status) ? Number(e.status) : e.status;
+  const message = typeof e.message === 'string' ? e.message : (e.message == null ? '' : String(e.message));
+  return { e, status, message };
 }
 
 // The provider could not serve the call for a reason that is not the request:
@@ -212,27 +229,30 @@ function noteUnreachable(model, reason, now, extra = {}) {
 }
 
 // An HTTP error other than 429/529.
-function noteHttpError(model, e, log, now) {
+function noteHttpError(model, e, status, message, log, now) {
   const m = modelEntry(model);
   const t = now();
   const type = e?.error?.error?.type || e?.type || e?.name || 'error';
-  const rejected = REJECTED_STATUSES.has(e.status);
+  const rejected = REJECTED_STATUSES.has(status);
   if (rejected) {
     m.rejected++;
-    m.lastRejection = { status: e.status, type, at: new Date(t).toISOString() };
+    m.lastRejection = { status, type, at: new Date(t).toISOString() };
     m.last = 'rejected';
+    m.needsFix = true; // until a call to this model works
   } else {
-    noteUnreachable(model, 'http', now, { status: e.status, type });
+    noteUnreachable(model, 'http', now, { status, type });
   }
-  if (m.loggedStatus === e.status && t - m.loggedAt < REJECTION_LOG_MS) { m.unlogged++; return; }
-  const earlier = m.unlogged ? ` (${m.unlogged} more since the last such line)` : '';
-  m.loggedAt = t;
-  m.loggedStatus = e.status;
-  m.unlogged = 0;
-  const message = rejected
-    ? `MODEL CALL REJECTED: HTTP ${e.status} (${type}) for model "${model}"${earlier}. Every call with this model returns nothing until this is fixed, and no other model is tried. Check that the provider serves this model id and accepts its request parameters; the model ids are set by UNDERTOW_QUERY_MODEL, UNDERTOW_INGEST_MODEL and UNDERTOW_SUMMARIZE_MODEL`
-    : `MODEL CALL FAILED: HTTP ${e.status} (${type}) for model "${model}"${earlier}. The provider reported an error of its own; this call returned nothing`;
-  log('api', 'error', message, { detail: safeDetail(e?.message) });
+  // One line per kind of line per window: statuses that alternate do not get one each.
+  const kind = rejected ? 'rejected' : 'failed';
+  const logged = m.logged[kind] || (m.logged[kind] = { at: -Infinity, unlogged: 0 });
+  if (t - logged.at < REJECTION_LOG_MS) { logged.unlogged++; return; }
+  const earlier = logged.unlogged ? ` (${logged.unlogged} more since the last such line)` : '';
+  logged.at = t;
+  logged.unlogged = 0;
+  const line = rejected
+    ? `MODEL CALL REJECTED: HTTP ${status} (${type}) for model "${model}"${earlier}. Every call with this model returns nothing until this is fixed, and no other model is tried. Check that the provider serves this model id and accepts its request parameters; the model ids are set by UNDERTOW_QUERY_MODEL, UNDERTOW_INGEST_MODEL and UNDERTOW_SUMMARIZE_MODEL`
+    : `MODEL CALL FAILED: HTTP ${status} (${type}) for model "${model}"${earlier}. The provider reported an error of its own; this call returned nothing`;
+  log('api', 'error', line, { detail: safeDetail(message) });
 }
 
 /**
@@ -243,10 +263,11 @@ function noteHttpError(model, e, log, now) {
  *                       lastRejection: { status, type, at } | null,
  *                       lastUnreachable: { reason, status?, type?, at } | null,
  *                       failing, state } } }
- * A model is failing when its most recent call was rejected by the provider
- * (HTTP 400, 401, 403, 404 or 422: it needs fixing). It is unreachable when
- * its most recent call got no usable answer for another reason: no connection,
- * a timeout, another HTTP error, or still busy (429/529) after every retry.
+ * A model is failing from the moment the provider rejects a call to it (HTTP
+ * 400, 401, 402, 403, 404, 413 or 422: it needs fixing) until a call to it
+ * works; an outage in between does not hide that. Otherwise it is unreachable
+ * when its most recent call got no usable answer: no connection, a timeout,
+ * another HTTP error, or still busy (429/529) after every retry.
  * Overall: 'failing' if any model is, else 'unreachable' if any model is.
  * For a health endpoint.
  */
@@ -255,9 +276,10 @@ export function getLLMStatus() {
   const failing = [];
   const unreachable = [];
   for (const [id, m] of modelStatus) {
-    if (m.last === 'rejected') failing.push(id);
-    if (m.last === 'unreachable') unreachable.push(id);
-    models[id] = { ok: m.ok, rejected: m.rejected, unreachable: m.unreachable, lastOkAt: m.lastOkAt, lastRejection: m.lastRejection, lastUnreachable: m.lastUnreachable, failing: m.last === 'rejected', state: m.last === 'rejected' ? 'failing' : m.last };
+    const state = m.needsFix ? 'failing' : m.last;
+    if (state === 'failing') failing.push(id);
+    if (state === 'unreachable') unreachable.push(id);
+    models[id] = { ok: m.ok, rejected: m.rejected, unreachable: m.unreachable, lastOkAt: m.lastOkAt, lastRejection: m.lastRejection, lastUnreachable: m.lastUnreachable, failing: m.needsFix, state };
   }
   const state = failing.length ? 'failing' : (unreachable.length ? 'unreachable' : (modelStatus.size ? 'ok' : 'untested'));
   return { state, failing, unreachable, models };
@@ -289,7 +311,7 @@ export async function callLLM(model, system, userContent, maxTokens = 500, { log
   let p = provider;
   if (!p) {
     try { p = await getProvider(); } catch (e) {
-      log('api', 'error', `LLM provider unavailable: ${e.message}`);
+      log('api', 'error', `LLM provider unavailable: ${safeDetail(e?.message)}`);
       return null;
     }
   }
@@ -314,17 +336,19 @@ export async function callLLM(model, system, userContent, maxTokens = 500, { log
       ok.ok++;
       ok.lastOkAt = new Date(now()).toISOString();
       ok.last = 'ok';
+      ok.needsFix = false;
       return { response: message, model: currentModel };
-    } catch (e) {
-      const isOverloaded = e.status === 529 || e.message?.includes('Overloaded') || e.message?.includes('overloaded');
-      const isRateLimit = e.status === 429;
+    } catch (thrown) {
+      const { e, status, message } = readThrown(thrown);
+      const isOverloaded = status === 529 || message.includes('Overloaded') || message.includes('overloaded');
+      const isRateLimit = status === 429;
 
       if (isOverloaded || isRateLimit) {
         if (attempt < maxRetries) {
           // First retry: wait and try same model
           if (attempt === 0) {
             const delay = 2000 + Math.random() * 1000;
-            log('api', 'warn', `${currentModel} ${e.status} — retrying in ${Math.round(delay)}ms`);
+            log('api', 'warn', `${currentModel} ${status} — retrying in ${Math.round(delay)}ms`);
             await new Promise(r => setTimeout(r, delay));
           }
           // Second retry: fall back to cheaper model
@@ -333,18 +357,18 @@ export async function callLLM(model, system, userContent, maxTokens = 500, { log
             log('api', 'warn', `falling back to ${fallbackModel}`);
           }
         } else {
-          log('api', 'error', `all retries exhausted for ${model} (${e.status})`);
-          for (const busy of new Set([model, currentModel])) noteUnreachable(busy, 'busy', now, { status: e.status });
+          log('api', 'error', `all retries exhausted for ${model} (${status})`);
+          for (const busy of new Set([model, currentModel])) noteUnreachable(busy, 'busy', now, { status });
           return null;
         }
-      } else if (e?.status !== undefined) {
+      } else if (status !== undefined) {
         // An HTTP error that is not "busy": a rejection of the request, or the provider's own trouble.
-        noteHttpError(currentModel, e, log, now);
+        noteHttpError(currentModel, e, status, message, log, now);
         return null;
       } else {
-        log('api', 'error', `${currentModel}: ${safeDetail(e.message)}`);
+        log('api', 'error', `${currentModel}: ${safeDetail(message)}`);
         noteUnreachable(currentModel, !isConnectionError(e) ? 'error' : (e instanceof Anthropic.APIConnectionTimeoutError ? 'timeout' : 'connection'), now);
-        if (throwOnConnectionError && isConnectionError(e)) throw new LLMConnectionError(e.message);
+        if (throwOnConnectionError && isConnectionError(e)) throw new LLMConnectionError(message);
         return null;
       }
     }

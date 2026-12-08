@@ -127,9 +127,13 @@ test('callLLM: a request the provider rejects is loud, rate-limited, recorded, a
   await call();
   assert.equal(logs.length, 2);
   assert.match(logs[1].message, /\(5 more since the last such line\)/);
-  // A different status is news and is logged at once.
+  // Another rejection status is the same kind of line: counted within the window, logged after it.
+  const badParam = { async createMessage() { throw Object.assign(new Error('thinking.type: unsupported'), { status: 400 }); } };
   t += 1000;
-  await callLLM('gateway-sonnet', 's', 'u', 10, { provider: { async createMessage() { throw Object.assign(new Error('thinking.type: unsupported'), { status: 400 }); } }, log, now });
+  await callLLM('gateway-sonnet', 's', 'u', 10, { provider: badParam, log, now });
+  assert.equal(logs.length, 2);
+  t += 10 * 60_000;
+  await callLLM('gateway-sonnet', 's', 'u', 10, { provider: badParam, log, now });
   assert.equal(logs.length, 3);
   assert.match(logs[2].message, /HTTP 400/);
   assert.equal(logs[2].detail, 'thinking.type: unsupported');
@@ -137,7 +141,7 @@ test('callLLM: a request the provider rejects is loud, rate-limited, recorded, a
   const failing = getLLMStatus();
   assert.equal(failing.state, 'failing');
   assert.deepEqual(failing.failing, ['gateway-sonnet']);
-  assert.equal(failing.models['gateway-sonnet'].rejected, 8);
+  assert.equal(failing.models['gateway-sonnet'].rejected, 9);
   assert.equal(failing.models['gateway-sonnet'].lastRejection.status, 400);
 
   // Another model working does not hide it; the model itself working again clears it.
@@ -152,12 +156,12 @@ test('callLLM: a request the provider rejects is loud, rate-limited, recorded, a
   resetLLMStatus();
 });
 
-test('callLLM: only 400, 401, 403, 404 and 422 are called a rejection to fix; other HTTP errors get a shorter line and count as unreachable', async () => {
+test('callLLM: only 400, 401, 402, 403, 404, 413 and 422 are called a rejection to fix; other HTTP errors get a shorter line and count as unreachable', async () => {
   const { getLLMStatus, resetLLMStatus } = await import('../llm.js');
   const throwing = (status) => ({ async createMessage() { throw Object.assign(new Error(`upstream said ${status}`), { status }); } });
   let t = Date.parse('2030-01-01T00:00:00Z');
   const now = () => t;
-  for (const status of [400, 401, 403, 404, 422]) {
+  for (const status of [400, 401, 402, 403, 404, 413, 422, '404']) {
     resetLLMStatus();
     const logs = [];
     await callLLM('m-1', 's', 'u', 10, { provider: throwing(status), log: (e, level, message) => logs.push(message), now });
@@ -308,4 +312,71 @@ test('thinkingOff: Sonnet 5.5 takes between_tools, other models take disabled', 
   assert.deepEqual(thinkingOff('claude-sonnet-5-5'), { type: 'between_tools' });
   assert.deepEqual(thinkingOff('claude-sonnet-5'), { type: 'disabled' });
   assert.deepEqual(thinkingOff('claude-haiku-5-5'), { type: 'disabled' });
+});
+
+test('callLLM: statuses that alternate share one log line per window', async () => {
+  const { resetLLMStatus } = await import('../llm.js');
+  resetLLMStatus();
+  let t = Date.parse('2030-01-01T00:00:00Z');
+  let n = 0;
+  const provider = { async createMessage() { throw Object.assign(new Error('bad gateway'), { status: n++ % 2 ? 503 : 502 }); } };
+  const logs = [];
+  for (let i = 0; i < 20; i++) { t += 1000; await callLLM('m-1', 's', 'u', 10, { provider, log: (e, level, message) => logs.push(message), now: () => t }); }
+  assert.equal(logs.length, 1);
+  // A rejection is another kind of line and is still said at once.
+  await callLLM('m-1', 's', 'u', 10, { provider: { async createMessage() { throw Object.assign(new Error('bad key'), { status: 401 }); } }, log: (e, level, message) => logs.push(message), now: () => t });
+  assert.equal(logs.length, 2);
+  assert.match(logs[1], /MODEL CALL REJECTED: HTTP 401/);
+  resetLLMStatus();
+});
+
+test('getLLMStatus: a rejected model stays failing through later outages, until a call to it works', async () => {
+  const { getLLMStatus, resetLLMStatus } = await import('../llm.js');
+  resetLLMStatus();
+  const throwing = (e) => ({ async createMessage() { throw e; } });
+  await callLLM('m-1', 's', 'u', 10, { provider: throwing(Object.assign(new Error('bad key'), { status: 401 })) });
+  for (const later of [Object.assign(new Error('unavailable'), { status: 503 }), Object.assign(new Error('socket hang up'), { connection: true })]) {
+    await callLLM('m-1', 's', 'u', 10, { provider: throwing(later) });
+    const st = getLLMStatus();
+    assert.deepEqual([st.state, st.failing, st.models['m-1'].state, st.models['m-1'].failing], ['failing', ['m-1'], 'failing', true]);
+    assert.equal(st.models['m-1'].lastRejection.status, 401);
+  }
+  await callLLM('m-1', 's', 'u', 10, { provider: { async createMessage() { return { content: [{ type: 'text', text: 'ok' }] }; } } });
+  assert.deepEqual([getLLMStatus().state, getLLMStatus().models['m-1'].failing], ['ok', false]);
+  resetLLMStatus();
+});
+
+test('callLLM: a provider that throws null, a string, or an error with no usable message or a status as text is handled, not a crash', async () => {
+  const { getLLMStatus, resetLLMStatus } = await import('../llm.js');
+  resetLLMStatus();
+  for (const thrown of [null, undefined, 'plain text', 42, { message: { nested: true } }, { message: null }, Object.assign(new Error('x'), { message: 7 })]) {
+    const logs = [];
+    assert.equal(await callLLM('m-1', 's', 'u', 10, { provider: { async createMessage() { throw thrown; } }, log: (e, level, message) => logs.push(message), throwOnConnectionError: true }), null, String(thrown));
+    assert.equal(logs.length, 1);
+  }
+  assert.equal(getLLMStatus().models['m-1'].lastUnreachable.reason, 'error');
+  // A status that arrives as text is read as the number it is.
+  resetLLMStatus();
+  await callLLM('m-2', 's', 'u', 10, { provider: { async createMessage() { throw { status: '401', message: 'bad key' }; } } });
+  assert.deepEqual([getLLMStatus().state, getLLMStatus().models['m-2'].lastRejection.status], ['failing', 401]);
+  resetLLMStatus();
+});
+
+test('safeDetail: query values, credentials in a URL, two-part JWTs and short prefixed tokens are removed', async () => {
+  const { safeDetail } = await import('../llm.js');
+  const jwt2 = ['eyJ' + 'hbGciOiJIUzI1NiJ9', 'eyJ' + 'zdWIiOiIxIn0'].join('.');
+  const cases = [
+    ['GET https://gw.example/v1?key=abc&x=1 failed', 'abc', 'GET https://gw.example/v1?key=[redacted]&x=1 failed'],
+    ['https://gw.example/v1?a=1&api_key=zz9 bad', 'zz9', 'https://gw.example/v1?a=1&api_key=[redacted] bad'],
+    ['https://svc:hunter2@gw.example/v1 refused', 'hunter2', 'https://[redacted]@gw.example/v1 refused'],
+    [`token ${jwt2} expired`, jwt2, 'token [redacted] expired'],
+    ['gh' + 'p_AbCd1234 was sent', 'AbCd1234', '[redacted] was sent'],
+    ['AK' + 'IAABCD1234 was sent', 'ABCD1234', '[redacted] was sent'],
+  ];
+  for (const [text, secret, expected] of cases) {
+    assert.equal(safeDetail(text), expected);
+    assert.equal(safeDetail(text).includes(secret), false);
+  }
+  assert.equal(safeDetail('see https://docs.example/errors?page=2 at 10:30:15'), 'see https://docs.example/errors?page=2 at 10:30:15');
+  assert.equal(safeDetail(null), '');
 });
