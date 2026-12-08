@@ -9,11 +9,11 @@ import neo4j from 'neo4j-driver';
 import { callLLM, resolveModel, getProvider, usesAnthropicProvider } from './llm.js';
 import { mountMcp, createHttpDispatch } from './mcp.js';
 import { apiTokenGuard } from './auth.js';
-import { readFile, appendFile, mkdir, writeFile } from 'fs/promises';
+import { readFile, appendFile, mkdir } from 'fs/promises';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { basename as pathBasename } from 'path';
 import { randomUUID } from 'crypto';
-import { loadConfig, isDaemonEnabled, getDaemonConfig } from './daemons/loader.js';
+import { loadConfig, saveDaemonConfig, isDaemonEnabled, getDaemonConfig } from './daemons/loader.js';
 import spider from './daemons/spider.js';
 import prowler from './daemons/prowler.js';
 import tapestry from './daemons/tapestry.js';
@@ -1335,25 +1335,21 @@ app.post('/undertow/keeper', async (req, res) => {
   res.json({ ok: true, session_id, ...(tier ? { tier } : {}), ...(kind !== undefined ? { kind } : {}) });
 });
 
-// GET /undertow/daemon-config — View current daemon configuration
+// GET /undertow/daemon-config — View the daemon configuration in effect: the
+// shipped defaults (daemon-config.default.json) overridden key by key by this
+// install's own settings (daemon-config.json). See daemons/loader.js.
 app.get('/undertow/daemon-config', async (req, res) => {
   const config = await loadConfig();
   res.json(config);
 });
 
-// POST /undertow/daemon-config/:daemon — Update daemon configuration
+// POST /undertow/daemon-config/:daemon — Change settings of one daemon. Only the
+// keys sent are written, and only to this install's own file (daemon-config.json);
+// the shipped defaults file is never written.
 app.post('/undertow/daemon-config/:daemon', async (req, res) => {
   try {
-    const config = await loadConfig();
     const daemonName = req.params.daemon;
-    if (!config.daemons[daemonName]) {
-      config.daemons[daemonName] = {};
-    }
-    Object.assign(config.daemons[daemonName], req.body);
-    await writeFile(
-      join(__dirname, 'daemon-config.json'),
-      JSON.stringify(config, null, 2)
-    );
+    const config = await saveDaemonConfig(daemonName, req.body);
     log('config', 'info', `daemon config updated: ${daemonName}`, { detail: JSON.stringify(req.body) });
     res.json({ status: 'ok', config: config.daemons[daemonName] });
   } catch (e) {
