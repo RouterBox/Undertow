@@ -34,7 +34,8 @@ TRAIN OF THOUGHT:
 ALREADY IN MEMORY:
 - The injected flashes listed with the turn are memories you already hold. The agent read them, so its reply may repeat them or reason from them.
 - Never create an insight that restates, summarizes or lightly extends an injected flash. Saying a known thing again in new words is not new knowledge.
-- If the turn corrects an injected flash or adds a real new fact to it, return that under "updates" for that neuron, not as a new insight.
+- If the turn corrects an injected flash or adds a real new fact to it, return that under "updates" for that neuron, not as a new insight. existing_name must be the neuron's exact name, taken from the list of existing neurons given with the flashes.
+- If no such list is given, or you cannot tell which listed neuron the flash came from, do not guess a name: return the corrected knowledge as a new insight that also says what was wrong.
 - An insight is new only if it would still be worth keeping after you remove everything the flashes already say.
 
 PURSUIT DETECTION:
@@ -43,7 +44,7 @@ PURSUIT DETECTION:
 - If the agent used information from the flash without quoting it, that's still "pursued"
 
 CONNECTIONS:
-- A connection links a new insight to a neuron that already exists. The only neurons you know exist are the ones named in the injected flashes.
+- A connection links a new insight to a neuron that already exists. The only neurons you know exist are the ones in the list of existing neurons given with the flashes.
 - target_name must be that neuron's exact name. If you cannot give an exact name, leave connections empty. Never invent a name.
 - Most insights have no connections. That is correct.
 
@@ -466,6 +467,8 @@ function parseErrorShape(e) {
 // Which flash entries a Stop judges (see handleSummarize).
 const TURN_START_SLACK_MS = 5 * 1000;
 const UNDATED_TURN_WINDOW_MS = 10 * 60 * 1000;
+// At most this many neuron names are listed for the summarizer.
+const MAX_FLASH_NEURON_NAMES = 40;
 
 async function handleSummarize({ req_body, session, runCypher, callAnthropic, embedNeuron, randomUUID, isDaemonEnabled, getDaemonConfig, wonder, spider, janitor, prowler, log, skipWonder = false, agentSession = false, holdUnknown = false, summarizeRetry = {} }) {
   const { session_id, transcript_path, cwd } = req_body;
@@ -537,6 +540,14 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
     }
   }
   const recentFlashes = evaluated.flatMap(f => f.flashes);
+  // The names of the neurons behind those flashes. An update is applied by exact
+  // neuron name, and most flash lines do not carry one, so the summarizer is
+  // given the names: the neuron of each flash where the entry records it
+  // (flashNeurons), otherwise the candidates the flashes were written from
+  // (sourceNeurons). Not for an agent session, which makes no updates.
+  const flashNeuronNames = agentSession ? [] : [...new Set(evaluated
+    .flatMap(f => (Array.isArray(f.flashNeurons) ? f.flashNeurons : f.sourceNeurons) || [])
+    .filter(n => typeof n === 'string' && n))].slice(0, MAX_FLASH_NEURON_NAMES);
 
   // Claim the entries before the await: Stops for one session can overlap, and a
   // second Stop must not send the same entries to the judge while this one waits.
@@ -557,7 +568,10 @@ ${transcript}
 
 Flashes that were injected this turn:
 ${recentFlashes.length > 0 ? recentFlashes.join('\n') : '[none]'}
-
+${flashNeuronNames.length > 0 ? `
+Existing neurons these flashes were drawn from (exact names, for "updates" and "connections"):
+${flashNeuronNames.map(n => `- ${n}`).join('\n')}
+` : ''}
 Analyze this turn. Return JSON with insights, train_of_thought, and flash_results.`;
   const ask = async (maxTokens) => {
     const { result, attempts } = await callWithConnectionRetry(
@@ -660,8 +674,15 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
       }).catch(e => log('error', 'warn', e.message));
     }
   }
-  if (!agentSession && !holdAll && parsed.updates?.length) {
+  //
+  // An update names its neuron, and the name may match nothing: the summarizer
+  // guessed it, or the neuron is gone. Such an update is not dropped: its content
+  // is kept as a new insight under the name it gave, written by the insight
+  // loop below with that loop's checks, and the count is logged.
+  if (!agentSession && !holdAll && Array.isArray(parsed.updates) && parsed.updates.length) {
+    let unresolved = 0;
     for (const upd of parsed.updates) {
+      if (!upd || typeof upd !== 'object') continue;
       const superseded = await supersedeNeuron({
         runCypher, callAnthropic, randomUUID, log,
         name: upd.existing_name, ns,
@@ -674,7 +695,16 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
           detail: `reason: ${upd.reason || 'not specified'}`
         });
         embedNeuron(upd.existing_name, upd.flash_summary || '', ns).catch(e => log('error', 'warn', e.message));
+      } else {
+        unresolved++;
+        parsed.insights = [...(Array.isArray(parsed.insights) ? parsed.insights : []), {
+          name: upd.existing_name, node_type: 'fact',
+          flash_summary: upd.flash_summary, body: upd.body, event_date: upd.event_date
+        }];
       }
+    }
+    if (unresolved) {
+      log('summarize', 'warn', `${unresolved} of ${parsed.updates.length} update(s) not applied: no live neuron has the name given; kept as new insight(s)`);
     }
   }
 

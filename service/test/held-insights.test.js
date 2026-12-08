@@ -188,7 +188,10 @@ test('agent session in its own namespace: strict rule applies, the namespace is 
 test('human session: prompt, types, namespace, updates and connections are as before; origin is recorded', async () => {
   const r = await summarize({ agentSession: false });
   assert.equal(r.systemPrompt, SUMMARIZE_SYSTEM_PROMPT);
-  assert.equal(r.created.length, 5, 'no kind filter');
+  // Five insights, and the update: the stub graph has no 'Old neuron', so the
+  // update resolves to nothing and its content is kept as a sixth insight.
+  assert.equal(r.created.length, 6, 'no kind filter');
+  assert.equal(r.created[5].name, 'Old neuron');
   for (const p of r.created) {
     assert.equal(p.ns, null);
     assert.equal(p.originKind, 'human');
