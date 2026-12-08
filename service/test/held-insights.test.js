@@ -55,17 +55,17 @@ test('a flagged session is an agent whatever its turn-taking looks like', async 
 
 test('a cwd on the agent list marks the session as agent, case-insensitively', () => {
   const sid = id('cwd');
-  keeper.recordPrompt(sid, 'c:/github/robotyard/worker', 'conscious', 'an order that arrives as a prompt');
+  keeper.recordPrompt(sid, 'c:/work/robotyard/worker', 'conscious', 'an order that arrives as a prompt');
   assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'cwd matches "RobotYard"' });
-  assert.equal(keeper.sessionKind(sid, 'C:/github/ROBOTYARD').kind, 'agent', 'cwd from the hook body works too');
+  assert.equal(keeper.sessionKind(sid, 'C:/work/ROBOTYARD').kind, 'agent', 'cwd from the hook body works too');
   const other = id('cwd-other');
-  keeper.recordPrompt(other, 'C:/github/elsewhere', 'conscious', 'a person asking something');
+  keeper.recordPrompt(other, 'C:/work/elsewhere', 'conscious', 'a person asking something');
   assert.equal(keeper.sessionKind(other).kind, 'human');
 });
 
 test('a declared human does not beat the cwd list or a roster flag; a declaration can be cleared, and anything else is rejected', async () => {
   const sid = id('declared');
-  keeper.recordPrompt(sid, 'C:/github/RobotYard', 'conscious', 'hello there');
+  keeper.recordPrompt(sid, 'C:/work/RobotYard', 'conscious', 'hello there');
   // An old declaration of human on a session in a listed directory: still an agent.
   assert.equal(keeper.setKind(sid, 'human'), true);
   assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'cwd matches "RobotYard"' }, 'the cwd list beats a declared human');
@@ -74,15 +74,15 @@ test('a declared human does not beat the cwd list or a roster flag; a declaratio
   assert.equal(refused.ok, false);
   assert.match(refused.reason, /agent session \(cwd matches "RobotYard"\).*cannot be declared human/);
   const byRequestCwd = id('declared-req-cwd');
-  keeper.recordPrompt(byRequestCwd, 'C:/github/elsewhere', 'conscious', 'hello from elsewhere');
-  assert.equal((await keeper.declareHuman(byRequestCwd, undefined, 'C:/github/RobotYard/sub')).ok, false, 'the request cwd counts too');
+  keeper.recordPrompt(byRequestCwd, 'C:/work/elsewhere', 'conscious', 'hello from elsewhere');
+  assert.equal((await keeper.declareHuman(byRequestCwd, undefined, 'C:/work/RobotYard/sub')).ok, false, 'the request cwd counts too');
   keeper.markAgent(sid, 'worker');
   assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'flagged (worker)' }, 'a roster fact beats a declared human');
   assert.equal(keeper.setKind(sid, null), true);
   assert.equal(keeper.sessionKind(sid).why, 'flagged (worker)', 'still the flag');
   assert.equal(keeper.setKind(sid, 'robot'), false);
   const plain = id('declared-agent');
-  keeper.recordPrompt(plain, 'C:/github/elsewhere', 'conscious', 'hello again');
+  keeper.recordPrompt(plain, 'C:/work/elsewhere', 'conscious', 'hello again');
   keeper.setKind(plain, 'agent');
   assert.deepEqual(keeper.sessionKind(plain), { kind: 'agent', why: 'declared' });
   assert.equal(keeper.sessionKind('never-seen-' + run).kind, 'human');
@@ -90,7 +90,7 @@ test('a declared human does not beat the cwd list or a roster flag; a declaratio
 
 test('the operator can see who a session is: one log line per rule, and the snapshot lists kind and why', () => {
   const sid = id('visible');
-  keeper.recordPrompt(sid, 'C:/github/RobotYard/x', 'conscious', 'working in a listed directory');
+  keeper.recordPrompt(sid, 'C:/work/RobotYard/x', 'conscious', 'working in a listed directory');
   const before = keeperLogs.length;
   keeper.sessionKind(sid);
   keeper.sessionKind(sid);
