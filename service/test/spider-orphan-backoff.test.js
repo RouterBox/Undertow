@@ -44,3 +44,35 @@ test('a run records the retry count and the next wait on each neuron it passes o
   assert.deepEqual([marks['fourth-retry'].retries, marks['fourth-retry'].retryDays], [4, 112]);
   assert.deepEqual([marks['long-orphan'].retries, marks['long-orphan'].retryDays], [41, ORPHAN_RETRY_MAX_DAYS], 'the wait is capped');
 });
+
+// One orphan on its second retry, with one candidate to judge. `fail` picks what goes wrong.
+async function retryPass(fail) {
+  let mark = null;
+  const runCypher = async (q, p) => {
+    if (/LIMIT 20/.test(q)) return [{ name: 'orphan', flash: 'a', type: 'fact', spidered: true, retries: 1 }];
+    if (/LIMIT 5/.test(q)) {
+      if (fail === 'query') throw new Error('database unavailable');
+      return [{ name: 'other', flash: 'b', type: 'fact', overlap: 2 }];
+    }
+    if (/SET n\.spidered = true/.test(q)) mark = { retries: p.retries, retryDays: p.retryDays };
+    return [];
+  };
+  const callAnthropic = async () => {
+    if (fail === 'model') return null;
+    if (fail === 'parse') return { response: { content: [{ text: '{ "connections": [ not json }' }] } };
+    if (fail === 'no-json') return { response: { content: [{ text: 'I could not decide.' }] } };
+    return { response: { content: [{ text: '{ "connections": [] }' }] } };
+  };
+  await spider.run({ runCypher, callAnthropic, config: {}, log: () => {}, namespace: 'test-orphan-backoff' });
+  return mark;
+}
+
+test('a completed retry that finds no edge lengthens the wait', async () => {
+  assert.deepEqual(await retryPass(null), { retries: 2, retryDays: 28 });
+});
+
+test('a retry that fails is not counted: the wait stays as it was', async () => {
+  for (const fail of ['query', 'model', 'parse', 'no-json']) {
+    assert.deepEqual(await retryPass(fail), { retries: 1, retryDays: 14 }, fail);
+  }
+});

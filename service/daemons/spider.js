@@ -207,7 +207,13 @@ export { pruneUnused };
 // The lock is released when the run's promise settles. A run that never
 // settles (a database or LLM call that hangs for good) would hold it for the
 // life of the process, so a lock older than spider.runLockStaleMinutes is
-// taken over. The limit is far above the longest full sweep.
+// taken over.
+//
+// The trade-off: a run cannot be cancelled, so a takeover does not stop the
+// earlier one. If it was only slow, not stuck, the two overlap from then on,
+// with the duplicate LLM calls and edges the lock exists to prevent. The
+// default is therefore far above the longest full sweep; raise it rather than
+// lower it for a very large graph.
 const RUN_LOCK_STALE_MINUTES = 360;
 const running = new Map(); // namespace -> { startedAt } of the run in flight
 
@@ -223,7 +229,7 @@ async function oneAtATime(namespace, log, skipped, fn) {
       log('spider', 'info', `spider run skipped: one is already running for ${where}`);
       return skipped;
     }
-    log('spider', 'warn', `spider run for ${where} has not finished after ${Math.round(ageMinutes)} minutes: its lock is taken over`);
+    log('spider', 'warn', `spider run for ${where} has not finished after ${Math.round(ageMinutes)} minutes (limit ${staleMinutes}): its lock is taken over and a new run starts. The earlier run was NOT stopped; if it is still working, the two now overlap and may create duplicate edges. Raise spider.runLockStaleMinutes if runs really take this long.`);
   }
   const mine = { startedAt: Date.now() };
   running.set(key, mine);
@@ -396,6 +402,10 @@ Be conservative. Most pairs are NOT related — an empty array is the correct an
     if (unspidered.length > 0) {
       // For each unspidered neuron, find potential connections
       for (const neuron of unspidered) {
+        // True when this pass could not be completed (a failed query, no model
+        // answer, an answer that does not parse): that says nothing about
+        // whether the neuron has anything to connect to.
+        let attemptFailed = false;
         // Find neurons with overlapping keywords that aren't already connected
         const candidates = await runCypher(`
           MATCH (source:Neuron {name: $name})
@@ -417,6 +427,7 @@ Be conservative. Most pairs are NOT related — an empty array is the correct an
           LIMIT 5
         `, { name: neuron.name, ns }).catch(err => {
           log('spider', 'error', `candidates query failed for ${neuron.name}: ${err.message}`);
+          attemptFailed = true;
           return [];
         });
 
@@ -446,6 +457,7 @@ Which of these candidates should be connected to the source? Only include meanin
               const text = evalResult.response.content[0]?.text || '{}';
               const jsonMatch = text.match(/\{[\s\S]*\}/);
               const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { connections: [] };
+              if (!jsonMatch) attemptFailed = true; // no JSON at all is not an answer
 
               for (const conn of (parsed.connections || [])) {
                 const maxEdges = daemonConfig.maxNewEdgesPerRun || 50;
@@ -471,14 +483,19 @@ Which of these candidates should be connected to the source? Only include meanin
                 }).catch(e => log('error', 'warn', e.message));
                 edgesCreated++;
               }
-            } catch {}
+            } catch {
+              attemptFailed = true;
+            }
+          } else {
+            attemptFailed = true;
           }
         }
 
         // Mark as spidered. A neuron that was already spidered is here as an
         // orphan retry: count it, and lengthen its wait for the next one. (If
         // this pass gave it an edge it is no longer an orphan and the wait is moot.)
-        const retries = neuron.spidered === true ? toNumber(neuron.retries) + 1 : 0;
+        // A pass that failed is not counted: the neuron keeps the wait it had.
+        const retries = neuron.spidered === true ? toNumber(neuron.retries) + (attemptFailed ? 0 : 1) : 0;
         await runCypher(
           `MATCH (n:Neuron {name: $name}) WHERE ${livePredicate('n')}
            SET n.spidered = true, n.spidered_at = datetime(),

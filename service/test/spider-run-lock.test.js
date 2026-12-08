@@ -119,6 +119,7 @@ test('a run that never settles stops blocking once its lock is stale', async (t)
   const takeover = late.logs.find(l => /taken over/.test(l.msg));
   assert.ok(takeover, 'the takeover is logged');
   assert.equal(takeover.level, 'warn');
+  assert.match(takeover.msg, /NOT stopped/, 'says the earlier run may still be working');
 
   // The stuck run settling late must not release the lock its successor holds.
   stuck.release();
