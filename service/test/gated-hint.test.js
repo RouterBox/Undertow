@@ -45,7 +45,7 @@ test('hint: a session nothing marks as an agent still gets the hint, once', asyn
 test('hint: a session a roster lists gets none', async () => {
   const sid = `hint-roster-${RUN}`;
   const logs = initKeeper({ agentRosters: [URL] });
-  const fetchImpl = fakeFetch({ [URL]: { contexts: [{ name: 'worker-a', sessionId: sid, kind: 'spawned' }] } });
+  const fetchImpl = fakeFetch({ [URL]: { sessions: [{ name: 'worker-a', session_id: sid }] } });
   assert.equal((await gateFifty(sid, 'C:/work/repo', logs, fetchImpl)).length, 0);
 });
 

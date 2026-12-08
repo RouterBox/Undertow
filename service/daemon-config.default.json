@@ -22,7 +22,6 @@
     },
     "wonder": {
       "enabled": true,
-      "model": "claude-sonnet-5-5",
       "maxCandidates": 10,
       "stalenessMinutes": 10
     },
@@ -48,7 +47,7 @@
       "habituationMaxPrompts": 30,
       "cwdRules": [],
       "agentRosters": [],
-      "agentRosterKinds": ["spawned"],
+      "agentRosterKinds": [],
       "agentCwdPatterns": [],
       "agentInsights": false,
       "agentIngest": false

@@ -356,7 +356,7 @@ test('releaseHeld reports released:false and logs nothing when no held neuron ma
 
 // The release tests run with a roster configured and restore the file's Keeper config afterwards.
 const BASE_CFG = { agenticToolEvents: 2, agenticMinHours: 1e-9, minCadenceSeconds: 0.001, agentCwdPatterns: ['RobotYard'] };
-const rosterUp = (listed) => async () => ({ ok: true, json: async () => ({ contexts: listed.map((sessionId, i) => ({ name: `worker-${i}`, sessionId, kind: 'spawned' })) }) });
+const rosterUp = (listed) => async () => ({ ok: true, json: async () => ({ sessions: listed.map((session_id, i) => ({ name: `worker-${i}`, session_id })) }) });
 const rosterDown = async () => { throw new Error('connection refused'); };
 // A session as real hooks make it: a prompt, then the hook event noted.
 const hookSession = (sid, cwd = 'C:/work/app') => {
@@ -364,12 +364,36 @@ const hookSession = (sid, cwd = 'C:/work/app') => {
   keeper.noteHook(sid, 'UserPromptSubmit');
 };
 
-test('with no roster configured nothing is released, and the reason says so', async () => {
+test('with no roster configured a hook-driven session that is not an agent may release; an agent by cwd or declaration may not', async () => {
+  // This file's Keeper config marks agents by cwd pattern only: no roster.
   const human = id('rel-noroster');
   hookSession(human);
-  const r = await canRelease(keeper, human);
-  assert.equal(r.ok, false);
-  assert.match(r.reason, /no launcher roster is configured/);
+  assert.deepEqual(await canRelease(keeper, human), { ok: true, reason: null });
+  const byCwd = id('rel-noroster-cwd');
+  hookSession(byCwd, '/srv/RobotYard/app');
+  const c = await canRelease(keeper, byCwd);
+  assert.equal(c.ok, false);
+  assert.match(c.reason, /agent session \(cwd matches/);
+  const declared = id('rel-noroster-declared');
+  hookSession(declared);
+  keeper.setKind(declared, 'agent');
+  assert.match((await canRelease(keeper, declared)).reason, /agent session \(declared\)/);
+  // Still only for a session real hooks made, and never without a session id.
+  assert.equal((await canRelease(keeper, undefined)).ok, false);
+  const bare = id('rel-noroster-bare');
+  keeper.setTier(bare, 'conscious');
+  assert.match((await canRelease(keeper, bare)).reason, /no hook traffic/);
+});
+
+test('after the agent-session settings are removed, what was held can still be released by any hook-driven session', async () => {
+  keeper.init({ daemonConfig: {} });
+  try {
+    const sid = id('rel-feature-off');
+    hookSession(sid, '/srv/RobotYard/app');
+    assert.deepEqual(await canRelease(keeper, sid), { ok: true, reason: null }, 'no pattern, no roster: nobody is an agent');
+  } finally {
+    keeper.init({ daemonConfig: BASE_CFG });
+  }
 });
 
 test('release needs a session id the Keeper has seen through real hook traffic', async () => {
@@ -420,7 +444,7 @@ test('the roster is asked on every release path: listed means agent even when de
     resetRosterCache();
     const l = await canRelease(keeper, listed, { fetchImpl: up });
     assert.equal(l.ok, false);
-    assert.match(l.reason, /a launcher roster lists it/);
+    assert.match(l.reason, /an agent roster lists it/);
     const ld = await canRelease(keeper, listedDeclared, { fetchImpl: up });
     assert.equal(ld.ok, false, 'a declaration does not outrank the roster');
     assert.equal(keeper.sessionKind(listedDeclared).kind, 'agent');
@@ -447,11 +471,70 @@ test('release classifies by the request cwd when one is given', async () => {
     hookSession(sid, 'C:/work/app');
     const fetchImpl = rosterUp([]);
     assert.equal((await canRelease(keeper, sid, { fetchImpl })).ok, true);
-    const r = await canRelease(keeper, sid, { cwd: 'C:/github/RobotYard/worker', fetchImpl });
+    const r = await canRelease(keeper, sid, { cwd: '/srv/RobotYard/worker', fetchImpl });
     assert.equal(r.ok, false);
     assert.match(r.reason, /agent session \(cwd matches "RobotYard"\)/);
   } finally {
     resetRosterCache();
+    keeper.init({ daemonConfig: BASE_CFG });
+  }
+});
+
+test('the request cwd cannot take the ledger cwd away: an agent by its ledger cwd is refused whatever cwd the release names', async () => {
+  // No roster: the cwd pattern is all there is, so it must not be overridable by the caller.
+  const sid = id('rel-cwd-override');
+  hookSession(sid, '/srv/RobotYard/app');
+  assert.equal((await canRelease(keeper, sid)).ok, false, 'refused with no cwd in the request');
+  for (const cwd of ['/srv/other/project', 'C:/work/app']) {
+    const r = await canRelease(keeper, sid, { cwd });
+    assert.equal(r.ok, false, `refused with request cwd ${cwd}`);
+    assert.match(r.reason, /agent session \(cwd matches "RobotYard"\)/);
+    assert.equal(keeper.isAgentSession(sid, cwd).agent, true);
+    assert.equal(keeper.sessionKind(sid, cwd).kind, 'agent');
+  }
+  // An entry made without a cwd (a manual tier) learns it from the first event that has one.
+  const late = id('rel-cwd-late');
+  keeper.setTier(late, 'conscious');
+  hookSession(late, '/srv/RobotYard/app');
+  assert.equal((await canRelease(keeper, late, { cwd: '/srv/other/project' })).ok, false);
+});
+
+test('a match on an agent folder is remembered: ordinary folder first, agent folder later, an agent from then on', async () => {
+  // No roster. The session starts in an ordinary folder...
+  const sid = id('rel-sticky');
+  hookSession(sid, '/srv/other/project');
+  assert.deepEqual(await canRelease(keeper, sid), { ok: true, reason: null });
+  // ...and a later hook reports the agent folder.
+  keeper.recordPrompt(sid, '/srv/RobotYard/app', null, `a later prompt from ${sid}`);
+  // From then on it is an agent session, also for a request that names no cwd or another one.
+  for (const cwd of [null, undefined, '/srv/other/project']) {
+    const r = await canRelease(keeper, sid, { cwd });
+    assert.equal(r.ok, false, `release refused (cwd ${cwd})`);
+    assert.match(r.reason, /agent session \(cwd matches "RobotYard"\)/);
+  }
+  const d = await keeper.declareHuman(sid, undefined, undefined);
+  assert.equal(d.ok, false);
+  assert.match(d.reason, /it cannot be declared human/);
+  assert.equal(keeper.sessionKind(sid).kind, 'agent', 'as the snapshot lists it');
+  // The same when the agent folder is only ever named by a tool event (ingest), not a prompt.
+  const byIngest = id('rel-sticky-ingest');
+  hookSession(byIngest, '/srv/other/project');
+  await keeper.ingestDecision(byIngest, '/srv/RobotYard/app');
+  assert.equal((await canRelease(keeper, byIngest)).ok, false);
+  // A cwd that is not a string is not a folder: it is not stored and does not block learning the real one.
+  const odd = id('rel-sticky-odd');
+  keeper.register(odd, { path: '/srv/other/project' }, null);
+  assert.ok(keeper.snapshot().sessions.every(s => s.cwd === null || typeof s.cwd === 'string'));
+  hookSession(odd, '/srv/RobotYard/app');
+  assert.equal((await canRelease(keeper, odd)).ok, false);
+  // Removing the pattern takes such a session out again. (setKind writes the
+  // ledger, so the entry and its remembered match survive the re-init.)
+  keeper.setKind(sid, null);
+  keeper.init({ daemonConfig: {} });
+  assert.equal(keeper.knows(sid) && keeper.fromHooks(sid), true);
+  try {
+    assert.deepEqual(await canRelease(keeper, sid), { ok: true, reason: null });
+  } finally {
     keeper.init({ daemonConfig: BASE_CFG });
   }
 });
@@ -507,9 +590,37 @@ function stopDeps(sid, cwd = 'C:/work/app', extra = {}) {
 }
 const createdBy = (h) => h.calls.filter(c => /CREATE \(n:Neuron/.test(c.q)).map(c => c.p);
 
-test('Stop with a roster that does not answer: everything the turn offers is held as unknown, and the session is not flagged', async () => {
+test("Stop with a roster that does not answer: by default the turn is a person's and is written live", async () => {
   const realFetch = globalThis.fetch;
   keeper.init({ daemonConfig: { ...BASE_CFG, agentRosters: ['http://roster/'] } });
+  try {
+    resetRosterCache();
+    globalThis.fetch = rosterDown;
+    const before = heldCounters();
+    const sid = id('stop-outage-live');
+    hookSession(sid);
+    const h = stopDeps(sid, 'C:/work/app', {
+      insights: [{ name: 'Proofing needs warmth', node_type: 'fact', flash_summary: 'Dough proofs faster when warm', body: 'Two sentences of body. Enough to pass.' }],
+      updates: []
+    });
+    await summarizeForTurn(h.deps, keeper);
+    assert.deepEqual(h.prompts, [SUMMARIZE_SYSTEM_PROMPT]);
+    const all = createdBy(h);
+    assert.ok(all.length >= 1 && all.every(p => p.ns === null), 'written to the live graph, nothing held');
+    const after = heldCounters();
+    assert.equal(after.heldOnUnknownTurns, before.heldOnUnknownTurns);
+    assert.equal(after.heldWritten, before.heldWritten);
+    assert.equal(keeper.isAgentSession(sid).agent, false, 'not flagged');
+  } finally {
+    globalThis.fetch = realFetch;
+    resetRosterCache();
+    keeper.init({ daemonConfig: BASE_CFG });
+  }
+});
+
+test("Stop with a roster that does not answer and agentRosterUnreachable 'hold': everything the turn offers is held as unknown, and the session is not flagged", async () => {
+  const realFetch = globalThis.fetch;
+  keeper.init({ daemonConfig: { ...BASE_CFG, agentRosters: ['http://roster/'], agentRosterUnreachable: 'hold' } });
   try {
     resetRosterCache();
     globalThis.fetch = rosterDown;
@@ -616,7 +727,7 @@ test('roster: when a refresh fails the last good list still counts; unknown is o
   const now = () => t;
   const up = rosterUp(['sess-known']);
   assert.equal((await lookupAgent('sess-known', { urls: ['http://r/'], fetchImpl: up, now })).status, 'agent');
-  t += 61_000; // cache expired; the launcher is restarting
+  t += 61_000; // cache expired; the roster endpoint is restarting
   assert.deepEqual(await lookupAgent('sess-known', { urls: ['http://r/'], fetchImpl: rosterDown, now }), { status: 'agent', label: 'worker-0' });
   assert.deepEqual(await lookupAgent('sess-new', { urls: ['http://r/'], fetchImpl: rosterDown, now }), { status: 'unknown' });
   // A failed refresh is retried after 5 seconds, not 60.
@@ -656,6 +767,7 @@ test('an undertow_query MCP call is answered whatever the tier, earns no turn-ta
   keeper.recordPrompt(cand, 'C:/work/app', undefined, 'a first real prompt');
   assert.equal(keeper.tierOf(cand), 'candidate');
   for (let i = 0; i < 3; i++) assert.equal(keeper.gateQuery(cand, 'C:/work/app', undefined, 'same question', 'mcp').tier, 'conscious');
+  assert.equal(keeper.gateQuery(cand, 'C:/work/app', undefined, 'same question', true).tier, 'conscious', 'the boolean from toolCall() means the same');
   assert.equal(keeper.tierOf(cand), 'candidate', 'no promotion from MCP calls');
   // A session set off stays off.
   const off = id('mcp-off');
@@ -743,5 +855,6 @@ test('isHeld asks only the held namespace', async () => {
   const seen = [];
   assert.equal(await isHeld({ runCypher: async (q, p) => { seen.push({ q, p }); return [{ name: 'x' }]; }, name: 'x' }), true);
   assert.equal(await isHeld({ runCypher: async () => [], name: 'x' }), false);
-  assert.deepEqual(seen[0].p, { name: 'x', held: HELD_NAMESPACE });
+  assert.deepEqual(seen[0].p, { name: 'x', uid: null, held: HELD_NAMESPACE });
+  assert.match(seen[0].q, /n\.namespace = \$held/);
 });

@@ -22,7 +22,7 @@ function fakeFetch(routes) {
 // The Keeper persists its ledger to disk, so ids are unique per run.
 const RUN = Date.now().toString(36);
 const AGENT = `ing-agent-${RUN}`;
-const ROSTER = { contexts: [{ name: 'worker-a', sessionId: AGENT, kind: 'spawned' }] };
+const ROSTER = { sessions: [{ name: 'worker-a', session_id: AGENT }] };
 const URL = 'http://r1/';
 
 function initKeeper(cfg, logs = []) {
@@ -59,8 +59,31 @@ test('ingest: a cwd pattern is enough when the session is on no roster', async (
   assert.match(d.why, /cwd matches/);
 });
 
-test('ingest: a roster that does not answer counts as an agent for Gobble, without flagging the session', async () => {
-  initKeeper({ agentRosters: [URL] });
+test("ingest: by default a roster that does not answer does not cost a person their ingests", async () => {
+  const logs = initKeeper({ agentRosters: [URL] });
+  const down = fakeFetch({ [URL]: null });
+  const sid = `ing-outage-${RUN}`;
+  const before = counters();
+  const seen = keeper.snapshot().rosterUnreachable;
+  assert.equal(await keeper.askRoster(sid, down.fetchImpl), 'not-listed', 'taken for a person while the roster is down');
+  assert.deepEqual(await keeper.ingestDecision(sid, 'C:/x', down.fetchImpl), { write: true, why: 'not an agent session' });
+  assert.deepEqual(counters(), before, 'nothing dropped');
+  // The outage is visible: counted every time, logged once a minute.
+  assert.equal(keeper.snapshot().rosterUnreachable, seen + 2);
+  const warns = logs.filter(l => l.level === 'warn' && /agent roster did not answer/.test(l.message));
+  assert.equal(warns.length, 1);
+  assert.match(warns[0].message, /agentRosterUnreachable/);
+  // A caller that must not guess (release, declaring human) still gets the plain answer.
+  assert.equal(await keeper.askRoster(sid, down.fetchImpl, { strict: true }), 'unknown');
+  // An agent the roster listed before the outage stays an agent throughout it.
+  resetRosterCache();
+  await keeper.askRoster(AGENT, fakeFetch({ [URL]: ROSTER }).fetchImpl);
+  resetRosterCache();
+  assert.equal((await keeper.ingestDecision(AGENT, 'C:/x', down.fetchImpl)).write, false);
+});
+
+test("ingest: with agentRosterUnreachable 'hold' a roster that does not answer counts as an agent for Gobble, without flagging the session", async () => {
+  initKeeper({ agentRosters: [URL], agentRosterUnreachable: 'hold' });
   const down = fakeFetch({ [URL]: null });
   const sid = `ing-unknown-${RUN}`;
   const before = counters();
