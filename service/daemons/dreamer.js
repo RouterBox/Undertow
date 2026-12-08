@@ -780,43 +780,49 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
     }
   }
 
-  // Record train of thought
+  // Record train of thought. The flash entries are already closed above and
+  // their outcomes are applied below, so a failed topic write must not end the
+  // turn here: it is logged and the rest of the turn goes on.
   if (parsed.train_of_thought?.length > 1) {
     const topics = parsed.train_of_thought;
-    for (let i = 0; i < topics.length - 1; i++) {
-      // Ensure topic neurons exist
-      for (const topic of [topics[i], topics[i + 1]]) {
-        const exists = await runCypher(
-          `MATCH (n:Neuron {name: $name}) WHERE ${nsPredicate('n')} RETURN n.name LIMIT 1`,
-          { name: topic, ns }
-        );
-        if (exists.length === 0) {
-          await runCypher(`
-              CREATE (n:Neuron {
-                uid: $uid, name: $name, node_type: 'topic', tier: 'T1_index',
-                flash_summary: $name, body: '',
-                source: 'conversation', decay_score: 50, base_score: 50,
-                times_surfaced: 0, times_pursued: 0, times_dismissed: 0,
-                created_at: datetime(), last_surfaced: datetime(),
-                project: $project, namespace: $ns
-              })
-            `, { name: topic, uid: randomUUID(), project, ns });
+    try {
+      for (let i = 0; i < topics.length - 1; i++) {
+        // Ensure topic neurons exist
+        for (const topic of [topics[i], topics[i + 1]]) {
+          const exists = await runCypher(
+            `MATCH (n:Neuron {name: $name}) WHERE ${nsPredicate('n')} RETURN n.name LIMIT 1`,
+            { name: topic, ns }
+          );
+          if (exists.length === 0) {
+            await runCypher(`
+                CREATE (n:Neuron {
+                  uid: $uid, name: $name, node_type: 'topic', tier: 'T1_index',
+                  flash_summary: $name, body: '',
+                  source: 'conversation', decay_score: 50, base_score: 50,
+                  times_surfaced: 0, times_pursued: 0, times_dismissed: 0,
+                  created_at: datetime(), last_surfaced: datetime(),
+                  project: $project, namespace: $ns
+                })
+              `, { name: topic, uid: randomUUID(), project, ns });
+          }
         }
-      }
 
-      // Create temporal synapse
-      await runCypher(`
-          MATCH (a:Neuron {name: $src})
-          WHERE ${nsPredicate('a')}
-          MATCH (b:Neuron {name: $tgt})
-          WHERE ${nsPredicate('b')}
-          CREATE (a)-[:SYNAPSE {
-            weight: 0.5, edge_type: 'temporal',
-            context: 'Train of thought progression', created_at: datetime()
-          }]->(b)
-        `, { src: topics[i], tgt: topics[i + 1], ns }).catch(e => log('error', 'warn', e.message));
+        // Create temporal synapse
+        await runCypher(`
+            MATCH (a:Neuron {name: $src})
+            WHERE ${nsPredicate('a')}
+            MATCH (b:Neuron {name: $tgt})
+            WHERE ${nsPredicate('b')}
+            CREATE (a)-[:SYNAPSE {
+              weight: 0.5, edge_type: 'temporal',
+              context: 'Train of thought progression', created_at: datetime()
+            }]->(b)
+          `, { src: topics[i], tgt: topics[i + 1], ns }).catch(e => log('error', 'warn', e.message));
+      }
+      log('summarize', 'info', `train: ${topics.join(' → ')}`);
+    } catch (e) {
+      log('summarize', 'error', `train of thought not fully written: ${e.message}`);
     }
-    log('summarize', 'info', `train: ${topics.join(' → ')}`);
   }
 
   // Explicit feedback (POST /undertow/feedback) is ground truth and overrides Sonnet's
