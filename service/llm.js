@@ -285,6 +285,18 @@ export function getLLMStatus() {
   return { state, failing, unreachable, models };
 }
 
+/**
+ * What a health endpoint should say about a getLLMStatus() result: one line
+ * when a model is failing or unreachable, null when every model called so far
+ * works ('ok') or none has been called yet ('untested').
+ */
+export function llmTrouble(status = getLLMStatus()) {
+  const parts = [];
+  if (status?.failing?.length) parts.push(`the provider rejects calls to ${status.failing.join(', ')} (check the model id and the key)`);
+  if (status?.unreachable?.length) parts.push(`no usable answer from the provider for ${status.unreachable.join(', ')}`);
+  return parts.length ? parts.join('; ') : null;
+}
+
 /** Test hook: forget the model call status. */
 export function resetLLMStatus() { modelStatus.clear(); }
 

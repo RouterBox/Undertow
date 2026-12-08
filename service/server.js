@@ -6,7 +6,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, '.env') });
 import express from 'express';
 import neo4j from 'neo4j-driver';
-import { callLLM, resolveModel, getProvider, usesAnthropicProvider } from './llm.js';
+import { callLLM, resolveModel, getProvider, usesAnthropicProvider, getLLMStatus, llmTrouble } from './llm.js';
 import { mountMcp, createHttpDispatch } from './mcp.js';
 import { apiTokenGuard } from './auth.js';
 import { readFile, appendFile, mkdir } from 'fs/promises';
@@ -207,10 +207,14 @@ app.get('/health', async (req, res) => {
   try {
     await runCypher('RETURN 1');
     // "ok" means everything this endpoint knows about works. Failing embeddings
-    // make it "degraded", with the reason, instead of hiding behind "ok".
+    // or model calls make it "degraded", with the reason, instead of hiding
+    // behind "ok". Model calls not yet made ("untested") are not a failure.
     const embeddings = getEmbeddingStatus();
+    const llm = getLLMStatus();
     const degraded = embeddings.state === 'degraded' ? [`embeddings: ${embeddings.reason}`] : [];
-    res.json({ status: degraded.length ? 'degraded' : 'ok', ...(degraded.length ? { degraded } : {}), neo4j: 'connected', enabled: undertowEnabled, uptime: process.uptime(), embeddings });
+    const modelTrouble = llmTrouble(llm);
+    if (modelTrouble) degraded.push(`llm: ${modelTrouble}`);
+    res.json({ status: degraded.length ? 'degraded' : 'ok', ...(degraded.length ? { degraded } : {}), neo4j: 'connected', enabled: undertowEnabled, uptime: process.uptime(), embeddings, llm });
   } catch (e) {
     res.status(503).json({ status: 'error', neo4j: 'disconnected', error: e.message });
   }
@@ -1268,6 +1272,8 @@ app.get('/undertow/health', async (req, res) => {
     const alerts = [];
     const embeddingStatus = getEmbeddingStatus();
     if (embeddingStatus.state === 'degraded') alerts.push('EMBEDDINGS_DEGRADED: ' + embeddingStatus.reason + ' (' + embeddingStatus.failedCalls + ' failed call(s)); vector search is falling back to keywords; details are in the service log');
+    const modelTrouble = llmTrouble();
+    if (modelTrouble) alerts.push('LLM_DEGRADED: ' + modelTrouble + '; calls to these models return nothing; details are in the service log and under "llm" in GET /health');
     if (diversity.status === 'FILTER_BUBBLE') alerts.push('FILTER_BUBBLE: top 10% of neurons account for >' + Math.round(diversity.concentration * 100) + '% of retrievals');
     const window = pursuitWindow(pursuitDays);
     if (window.status === 'GRAPH_DYING') alerts.push('GRAPH_DYING: pursuit/dismissal ratio over the last ' + window.days + ' days is ' + window.ratio.toFixed(2) + ' (healthy > 1.0)');
