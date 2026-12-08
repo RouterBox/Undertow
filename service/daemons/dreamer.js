@@ -485,8 +485,17 @@ async function changedSince({ runCypher, name, ns, at, log }) {
 // Which flash entries a Stop judges (see handleSummarize).
 const TURN_START_SLACK_MS = 5 * 1000;
 const UNDATED_TURN_WINDOW_MS = 10 * 60 * 1000;
-// At most this many neuron names are listed for the summarizer.
+// At most this many neuron names are listed for the summarizer, each at most
+// this long.
 const MAX_FLASH_NEURON_NAMES = 40;
+const MAX_LISTED_NAME_CHARS = 120;
+
+// A neuron name that can be put on one line of the prompt and copied back
+// exactly.
+function listableName(n) {
+  return typeof n === 'string' && n.length > 0 && n.length <= MAX_LISTED_NAME_CHARS
+    && n === n.trim() && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(n);
+}
 
 async function handleSummarize({ req_body, session, runCypher, callAnthropic, embedNeuron, randomUUID, isDaemonEnabled, getDaemonConfig, wonder, spider, janitor, prowler, log, skipWonder = false, agentSession = false, holdUnknown = false, summarizeRetry = {} }) {
   const { session_id, transcript_path, cwd } = req_body;
@@ -560,12 +569,19 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   const recentFlashes = evaluated.flatMap(f => f.flashes);
   // The names of the neurons behind those flashes. An update is applied by exact
   // neuron name, and most flash lines do not carry one, so the summarizer is
-  // given the names: the neuron of each flash where the entry records it
-  // (flashNeurons), otherwise the candidates the flashes were written from
-  // (sourceNeurons). Not for an agent session, which makes no updates.
+  // given the names, but only of neurons that were shown: an entry that records
+  // the neuron of each flash (flashNeurons). An entry without that record holds
+  // only the candidates its flashes were written from, most of which never
+  // reached the session; a name picked from such a list could supersede a
+  // similar-sounding neuron that was right, so those names are not listed and,
+  // with no list, the prompt has the summarizer return a new insight instead.
+  // A name that could not be listed and copied back exactly (very long, or with
+  // a line break or other control character in it) is left out too.
+  // Not for an agent session, which makes no updates.
   const flashNeuronNames = agentSession ? [] : [...new Set(evaluated
-    .flatMap(f => (Array.isArray(f.flashNeurons) ? f.flashNeurons : f.sourceNeurons) || [])
-    .filter(n => typeof n === 'string' && n))].slice(0, MAX_FLASH_NEURON_NAMES);
+    .filter(f => Array.isArray(f.flashNeurons))
+    .flatMap(f => f.flashNeurons)
+    .filter(listableName))].slice(0, MAX_FLASH_NEURON_NAMES);
 
   // Claim the entries before the await: Stops for one session can overlap, and a
   // second Stop must not send the same entries to the judge while this one waits.
@@ -587,7 +603,7 @@ ${transcript}
 Flashes that were injected this turn:
 ${recentFlashes.length > 0 ? recentFlashes.join('\n') : '[none]'}
 ${flashNeuronNames.length > 0 ? `
-Existing neurons these flashes were drawn from (exact names, for "updates" and "connections"):
+Existing neurons these flashes show (exact names, for "updates" and "connections"):
 ${flashNeuronNames.map(n => `- ${n}`).join('\n')}
 ` : ''}
 Analyze this turn. Return JSON with insights, train_of_thought, and flash_results.`;
@@ -693,8 +709,10 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
     }
   }
   //
-  // An update names its neuron, and the name may match nothing: the summarizer
-  // guessed it, or the neuron is gone. Such an update is not dropped: its content
+  // An update is applied only to a neuron whose name was listed for the
+  // summarizer (flashNeuronNames): any other name is a guess, and a guess that
+  // happens to match a live neuron must not replace it. An update may also name
+  // a listed neuron that is gone. Such an update is not dropped: its content
   // is kept as a new insight under the name it gave, written by the insight
   // loop below with that loop's checks, and the count is logged.
   if (!agentSession && !holdAll && Array.isArray(parsed.updates) && parsed.updates.length) {
@@ -712,7 +730,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
         stale++;
         continue;
       }
-      const superseded = await supersedeNeuron({
+      const superseded = flashNeuronNames.includes(upd.existing_name) && await supersedeNeuron({
         runCypher, callAnthropic, randomUUID, log,
         name: upd.existing_name, ns,
         flash: upd.flash_summary, body: upd.body,

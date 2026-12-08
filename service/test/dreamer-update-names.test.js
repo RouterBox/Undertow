@@ -1,9 +1,11 @@
 // A correction to an injected flash is returned by the summarizer as an update,
-// and an update is applied by exact neuron name. Two things are checked here:
-// the summarizer is given the names of the neurons behind the flashes (most
-// flash lines do not carry one), and an update whose name still matches no
-// live neuron is not dropped in silence: it is kept as a new insight and the
-// count is logged.
+// and an update is applied by exact neuron name. Checked here:
+// - the summarizer is given the names of the neurons the flashes show, and only
+//   those: never the candidates a synthesized flash was written from;
+// - an update is applied only to a neuron whose name was listed, so a guessed
+//   name that happens to match a live neuron does not replace it;
+// - an update that is not applied is not dropped in silence: it is kept as a
+//   new insight and the count is logged.
 // Stubbed runCypher / callAnthropic; no Neo4j or network.
 
 import { test } from 'node:test';
@@ -25,6 +27,8 @@ function harness({ entries = [], updates = [], insights = [], live = [], agentSe
       if (/RETURN n\.node_type AS type, n\.tier AS tier/.test(q)) {
         return live.includes(p.name) ? [{ type: 'fact', tier: 'T2_working', flash: 'old summary', body: 'old body', project: 'general' }] : [];
       }
+      // The insight loop asks whether the name is taken.
+      if (/RETURN n\.name LIMIT 1/.test(q)) return live.includes(p.name) ? [{ 'n.name': p.name }] : [];
       return [];
     },
     callAnthropic: async (model, system, prompt) => {
@@ -47,13 +51,37 @@ const NOW = Date.now();
 const synthesized = { turn: NOW, flashes: ['~ the kettle cutout trips just under the boil'], sourceNeurons: ['Kettle cutout', 'Descaling routine'], neuronDomains: {}, neuronDaemons: {} };
 const perFlash = { turn: NOW, flashes: ['Rest two minutes off the boil'], flashNeurons: ['Kettle rest'], sourceNeurons: ['Kettle rest'], neuronDomains: {}, neuronDaemons: {} };
 
-test('the summarizer is given the names of the neurons behind the flashes', async () => {
+// An entry that records the neuron of each flash, for the names given.
+const shows = (...names) => ({ turn: NOW, flashes: names.map(n => `flash about ${n}`), flashNeurons: names, sourceNeurons: names, neuronDomains: {}, neuronDaemons: {} });
+const archived = (h) => h.calls.some(c => /SET n\.name = \$archivedName, n\.superseded = true/.test(c.q));
+
+test('the summarizer is given the names of the neurons the flashes show, and not the candidates of a synthesized flash', async () => {
   const h = harness({ entries: [synthesized, perFlash] });
   await handleSummarize(h.deps);
   const prompt = h.prompts[0];
-  assert.match(prompt, /Existing neurons these flashes were drawn from \(exact names, for "updates" and "connections"\):\n- Kettle cutout\n- Descaling routine\n- Kettle rest\n/);
+  assert.match(prompt, /Existing neurons these flashes show \(exact names, for "updates" and "connections"\):\n- Kettle rest\n\nAnalyze/);
+  assert.ok(!prompt.includes('- Kettle cutout') && !prompt.includes('- Descaling routine'), 'candidates are not listed');
   // The flash lines themselves are unchanged: the judge echoes them back.
   assert.ok(prompt.includes(`Flashes that were injected this turn:\n${synthesized.flashes[0]}\n${perFlash.flashes[0]}\n`));
+});
+
+test('synthesized flashes only: no names are sent, and an update that names a candidate does not supersede it', async () => {
+  const h = harness({
+    entries: [synthesized], live: ['Kettle cutout', 'Descaling routine'],
+    updates: [{ existing_name: 'Kettle cutout', flash_summary: 'Trips at 94, not 96', body: 'Measured again. It trips at 94 degrees.', reason: 'measured' }]
+  });
+  await handleSummarize(h.deps);
+  assert.ok(!h.prompts[0].includes('Existing neurons'), 'no list in the prompt');
+  assert.equal(archived(h), false, 'the live neuron is not archived');
+  assert.ok(!h.calls.some(c => /RETURN n\.node_type AS type, n\.tier AS tier/.test(c.q)), 'supersession is not even attempted');
+  assert.deepEqual(h.created(), [], 'and nothing is written over its name');
+  assert.ok(!h.logs.some(l => /^SUPERSEDED/.test(l.message)));
+});
+
+test('a name that cannot be listed on one line and copied back exactly is left out', async () => {
+  const h = harness({ entries: [shows('Kettle rest', 'Two\nlines', `Long ${'x'.repeat(200)}`, ' padded ', '')] });
+  await handleSummarize(h.deps);
+  assert.match(h.prompts[0], /exact names, for "updates" and "connections"\):\n- Kettle rest\n\nAnalyze/);
 });
 
 test('with no flashes no list is sent, and the prompt says what to do without one', async () => {
@@ -71,18 +99,18 @@ test('an agent session, which makes no updates, is sent no names', async () => {
 });
 
 test('an update that names a live neuron supersedes it and writes no extra insight', async () => {
-  const h = harness({ live: ['Kettle cutout'], updates: [{ existing_name: 'Kettle cutout', flash_summary: 'Trips at 94, not 96', body: 'Measured again. It trips at 94 degrees.', reason: 'measured' }] });
+  const h = harness({ entries: [shows('Kettle cutout')], live: ['Kettle cutout'], updates: [{ existing_name: 'Kettle cutout', flash_summary: 'Trips at 94, not 96', body: 'Measured again. It trips at 94 degrees.', reason: 'measured' }] });
   await handleSummarize(h.deps);
   const created = h.created();
   assert.equal(created.length, 1);
   assert.equal(created[0].name, 'Kettle cutout');
-  assert.ok(h.calls.some(c => /SET n\.name = \$archivedName, n\.superseded = true/.test(c.q)), 'the old version is archived');
+  assert.equal(archived(h), true, 'the old version is archived');
   assert.ok(!h.logs.some(l => /not applied/.test(l.message)));
 });
 
 test('an update whose name matches no live neuron is kept as a new insight, and the count is logged without content', async () => {
   const h = harness({
-    live: ['Kettle cutout'],
+    entries: [shows('Kettle cutout')], live: ['Kettle cutout'],
     updates: [
       { existing_name: 'Kettle cutout temperature', flash_summary: 'Trips at 94, not 96', body: 'Measured again. It trips at 94 degrees.', reason: 'measured' },
       { existing_name: 'Kettle cutout', flash_summary: 'Resets after two minutes', body: 'Timed it. The cutout resets after two minutes.', reason: 'timed' }

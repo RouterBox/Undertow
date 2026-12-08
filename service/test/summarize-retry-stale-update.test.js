@@ -20,7 +20,7 @@ function harness({ connectionFailures, newer }) {
   let failures = connectionFailures;
   const deps = {
     req_body: { session_id: 's1' },
-    session: { activeTopics: [], pendingFlashes: [] },
+    session: { activeTopics: [], pendingFlashes: [{ turn: Date.now(), flashes: ['kettle cutout flash'], flashNeurons: ['Kettle cutout'], sourceNeurons: ['Kettle cutout'], neuronDomains: {}, neuronDaemons: {} }] },
     runCypher: async (q, p) => {
       calls.push({ q, p });
       if (/AS newer LIMIT 1/.test(q)) {
