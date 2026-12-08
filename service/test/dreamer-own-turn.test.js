@@ -120,6 +120,8 @@ function transcriptWithMidTurnLine(promptAt, midLine) {
 const MID_TURN_LINES = {
   'a task notification': { turnOrigin: 'task_notification', message: { role: 'user', content: '<task-notification>background job done</task-notification>' } },
   'local command output': { message: { role: 'user', content: '<local-command-stdout>ok</local-command-stdout>' } },
+  // A command that runs in the client: its line carries no turnOrigin.
+  'a local command': { message: { role: 'user', content: '<command-name>/mcp</command-name>\n            <command-message>mcp</command-message>\n            <command-args></command-args>' } },
   'an interrupt mark': { message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } }
 };
 
@@ -143,6 +145,19 @@ test('after a mid-turn line the 10-minute limit applies again: an older entry is
   await handleSummarize(h.deps);
   assert.deepEqual(h.writes, []);
   assert.equal(old.judged, undefined);
+});
+
+test('a slash command that is a prompt (it carries turnOrigin human) is a certain turn start', async () => {
+  const promptAt = Date.now() - 3 * MIN;
+  const before = entryFor('Descaling', 'descaling flash', promptAt + 1500);
+  const own = entryFor('Kettle rest', 'kettle rest flash from this turn', promptAt + MIN + 1500);
+  const h = harness({
+    transcript: transcriptWithMidTurnLine(promptAt, { turnOrigin: 'human', message: { role: 'user', content: '<command-name>/kettle-notes</command-name>\n<command-args>rest time</command-args>' } }),
+    entries: [before, own]
+  });
+  await handleSummarize(h.deps);
+  assert.deepEqual(h.writes, ['Kettle rest']);
+  assert.equal(before.judged, true, 'from before the command: left over, closed with no verdict');
 });
 
 test('a scheduled prompt is a certain turn start: an entry from before it is left over', async () => {

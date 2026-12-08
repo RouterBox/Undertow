@@ -151,12 +151,27 @@ const EXCERPT_START_SHARE = 0.25;
 // turn since the last typed prompt in the current one.
 //
 // When the turn began (at) is a narrower question, because some user lines land
-// in the middle of a turn: a task notification, the output of a local command,
+// in the middle of a turn: a task notification, a local command (/mcp, /model
+// and the like, which run in the client and start no turn) and its output,
 // the mark left by an interrupt. Each resets the prompt and reply here as it
 // always has, but it may not be where the turn began, so at stays at the last
 // line that certainly was a prompt (MID_TURN_LINE says which lines are not)
 // and atExact is false.
-const MID_TURN_LINE = /^(?:\[Request interrupted|<local-command-stdout>|<local-command-stderr>)/;
+// A local command's line opens with <command-name> and carries no turnOrigin.
+// A slash command that IS a prompt (a custom command or a skill) opens the
+// same way but carries turnOrigin 'human', and is a certain turn start.
+//
+// Known limits, both on the side of judging too much rather than too little:
+//  - When the last prompt-like line is a task notification, it cannot be told
+//    whether it arrived in the middle of a turn or started one (an idle session
+//    woken by a finished background task). It is read as mid-turn. For a turn
+//    it did start, the turn's start is then taken to be the prompt before it,
+//    so an entry still open from that earlier turn is judged against this
+//    turn's reply instead of being closed with no verdict (only within the
+//    10-minute limit; see handleSummarize).
+//  - The excerpt for the judge still starts at the last of these lines, so the
+//    part of a turn before a mid-turn line is not in it.
+const MID_TURN_LINE = /^(?:\[Request interrupted|<local-command-stdout>|<local-command-stderr>|<command-name>)/;
 
 function parseTurn(raw) {
   let prompt = null;
@@ -802,6 +817,13 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // correction this session already kept. It is NOT compared with the neuron
   // it corrects: a correction always overlaps that neuron, so that comparison
   // would drop every correction.
+  // Known limit: the comparison is on shared words, so it cannot tell the same
+  // correction reworded from a second, different correction of the same fact
+  // (first "trips at 94", later "trips at 92"). The later one shares most of
+  // its words with the first and is counted as a repeat and not written, in
+  // the same turn or a later turn of the session. Only corrections that could
+  // not be applied by name take this path; one that names a listed neuron is
+  // applied as a supersession every time.
   const updateFate = { kept: 0, nameTaken: 0, repeat: 0, unusable: 0, failed: 0 };
   if (!agentSession && !holdAll && Array.isArray(parsed.updates) && parsed.updates.length) {
     //
