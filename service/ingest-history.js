@@ -25,7 +25,7 @@ import { historyProject } from './history-project.js';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, '.env') });
 
-const NEO4J_URI = process.env.NEO4J_URI || 'bolt://localhost:7687';
+const NEO4J_URI = process.env.NEO4J_URI || 'bolt://127.0.0.1:7687';
 const NEO4J_USER = process.env.NEO4J_USER || 'neo4j';
 const NEO4J_PASS = process.env.NEO4J_PASS;
 if (!NEO4J_PASS) {

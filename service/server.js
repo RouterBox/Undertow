@@ -75,7 +75,9 @@ const MCP_ALLOW_MUTATIONS = /^(1|true|yes|on)$/i.test(process.env.UNDERTOW_MCP_A
 // UNDERTOW_LOG_DIR overrides the log directory (the test run points it at a temp dir).
 const LOG_DIR = process.env.UNDERTOW_LOG_DIR || join(__dirname, 'logs');
 const LOG_FILE = join(LOG_DIR, `undertow-${new Date().toISOString().split('T')[0]}.log`);
-const NEO4J_URI = process.env.NEO4J_URI || 'bolt://localhost:7687';
+// The IPv4 loopback address, not "localhost": the container's port is published
+// on 127.0.0.1 only, and "localhost" can resolve to ::1 first.
+const NEO4J_URI = process.env.NEO4J_URI || 'bolt://127.0.0.1:7687';
 const NEO4J_USER = process.env.NEO4J_USER || 'neo4j';
 const NEO4J_PASS = process.env.NEO4J_PASS;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
