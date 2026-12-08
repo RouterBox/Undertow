@@ -97,9 +97,10 @@ export async function isHeld({ runCypher, name = null, uid = null }) {
  *     session (asked on every path, also for a session declared human: a
  *     roster's fact beats a declaration; while a roster does not answer
  *     nothing is released, whatever agentRosterUnreachable says, because a
- *     release can simply be asked for again);
+ *     release can simply be asked for again; a roster setting that was made
+ *     but holds no usable URL refuses every release until it is fixed);
  *   - the session is not an agent by declaration or by its cwd (the request's
- *     cwd when given, else the one in the ledger).
+ *     cwd or the one in the ledger: a match on either makes it an agent).
  * With no roster configured the last two rules are all there is to go on, and
  * they decide: on an install that marks agents by cwd pattern or by
  * declaration only, any other hook-driven session is a person's and may
@@ -127,6 +128,9 @@ export async function canRelease(keeper, sessionId, { cwd = null, fetchImpl } = 
   }
   if (roster === 'unknown') {
     return { ok: false, reason: 'an agent roster did not answer, so this session cannot be confirmed as human: try again' };
+  }
+  if (roster === 'invalid') {
+    return { ok: false, reason: 'config keeper.agentRosters is set but holds no usable URL, so this session cannot be confirmed as human: fix the setting' };
   }
   const { kind, why } = keeper.sessionKind(sessionId, cwd);
   if (kind !== 'human') return { ok: false, reason: `agent session (${why}): an agent cannot release a held neuron` };

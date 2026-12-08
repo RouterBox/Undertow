@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { lookupAgent, resetRosterCache } from '../agent-roster.js';
+import { canRelease } from '../held.js';
 import keeper from '../daemons/keeper.js';
 import { handleSummarize, summarizeForTurn } from '../daemons/dreamer.js';
 
@@ -87,8 +88,9 @@ test('roster: the older response shape (list under `contexts`, id as `sessionId`
   assert.deepEqual(await lookupAgent('sess-mixed', { urls: ['http://mixed/'], fetchImpl }), { status: 'agent', label: 'roster' });
 });
 
-test('roster config: a value that is not a list of http(s) URLs means no roster, with one startup warning', async () => {
+test('roster config: a value that was set but holds no usable URL is not "no roster": one startup warning, shown in the snapshot, and nothing is released until it is fixed', async () => {
   const cases = [
+    ['a mistyped scheme', ['htp://r1/list']],
     ['a single string', 'http://r1/'],
     ['a list with one empty string', ['']],
     ['a list of non-URLs', ['not a url', 'ftp://host/x', 42, null]],
@@ -101,25 +103,84 @@ test('roster config: a value that is not a list of http(s) URLs means no roster,
     const warns = logs.filter(l => l.level === 'warn');
     assert.equal(warns.length, 1, `${what}: one warning`);
     assert.match(warns[0].message, /keeper\.agentRosters is malformed/, what);
-    assert.match(warns[0].message, /no agent roster is in use/, what);
+    assert.match(warns[0].message, /no agent roster can be asked, so no held neuron is released/, what);
     assert.doesNotMatch(warns[0].message, /r1|ftp/, 'the value is not echoed');
     assert.deepEqual(keeper.snapshot().config.agentRosters, [], what);
-    // No roster: nothing is asked, the session is a person's, it writes and may be declared human.
+    assert.equal(keeper.snapshot().agentRoster, 'invalid', what);
+    // Nothing can be asked. What the session writes follows agentRosterUnreachable
+    // (default: written as usual), but nothing confirms it as a person's:
+    // no release, no declaration of human.
     const down = fakeFetch({});
     const sid = `ag-malformed-${RUN}-${cases.findIndex(c => c[0] === what)}`;
-    assert.equal(await keeper.askRoster(sid, down.fetchImpl), 'none', what);
-    assert.deepEqual(await keeper.ingestDecision(sid, 'C:/x', down.fetchImpl), { write: true, why: 'not an agent session' }, what);
+    keeper.recordPrompt(sid, '/work/app', 'conscious', `a prompt ${sid}`);
+    keeper.noteHook(sid, 'UserPromptSubmit');
+    assert.equal(await keeper.askRoster(sid, down.fetchImpl, { strict: true }), 'invalid', what);
+    assert.deepEqual(await keeper.ingestDecision(sid, '/work/app', down.fetchImpl), { write: true, why: 'not an agent session' }, what);
+    const release = await canRelease(keeper, sid, { fetchImpl: down.fetchImpl });
+    assert.equal(release.ok, false, `${what}: release refused`);
+    assert.match(release.reason, /keeper\.agentRosters is set but holds no usable URL/, what);
+    const declared = await keeper.declareHuman(sid, down.fetchImpl, '/work/app');
+    assert.equal(declared.ok, false, `${what}: not declared human`);
+    assert.match(declared.reason, /fix the setting/, what);
     assert.equal(down.hits.length, 0, `${what}: no request is made`);
+  }
+  // With 'hold' the same setting holds what such a session offers.
+  keeper.init({ daemonConfig: { agentRosters: ['htp://r1/list'], agentRosterUnreachable: 'hold' } });
+  assert.equal(await keeper.askRoster(`ag-malformed-hold-${RUN}`), 'unknown');
+  // Absent or empty is "feature off": nothing asked, release and declaration work.
+  for (const value of [undefined, null, []]) {
+    keeper.init({ daemonConfig: { agentRosters: value } });
+    assert.equal(keeper.snapshot().agentRoster, 'off');
+    const sid = `ag-noroster-${RUN}-${String(value)}`;
+    keeper.recordPrompt(sid, '/work/app', 'conscious', `a prompt ${sid}`);
+    keeper.noteHook(sid, 'UserPromptSubmit');
+    assert.equal(await keeper.askRoster(sid, undefined, { strict: true }), 'none');
+    assert.deepEqual(await canRelease(keeper, sid), { ok: true, reason: null });
   }
   // A list with some valid entries keeps those, and says so.
   const logs = [];
   keeper.init({ daemonConfig: { agentRosters: ['http://r1/', '', ' https://r2/list '] }, log: (endpoint, level, message) => logs.push({ level, message }) });
   assert.deepEqual(keeper.snapshot().config.agentRosters, ['http://r1/', 'https://r2/list']);
   assert.match(logs.find(l => l.level === 'warn').message, /only its 2 valid URL\(s\) are asked/);
+  assert.equal(keeper.snapshot().agentRoster, 'configured');
   // A well-formed value warns about nothing.
   const quiet = [];
   keeper.init({ daemonConfig: { agentRosters: ['http://r1/'] }, log: (endpoint, level, message) => quiet.push({ level, message }) });
   assert.equal(quiet.filter(l => l.level === 'warn').length, 0);
+  keeper.init({ daemonConfig: {} });
+});
+
+test("sessions taken for a person's while a roster did not answer are listed in the snapshot, newest 100", async () => {
+  const listed = () => keeper.snapshot().rosterUnansweredSessions;
+  const before = listed().length;
+  const down = fakeFetch({ 'http://r1/': null });
+  const up = fakeFetch({ 'http://r1/': ROSTER });
+  // The roster answers: nothing is listed.
+  resetRosterCache();
+  keeper.init({ daemonConfig: { agentRosters: ['http://r1/'] } });
+  await keeper.ingestDecision(`ag-answered-${RUN}`, '/work/app', up.fetchImpl);
+  assert.equal(listed().length, before);
+  // It does not answer, default 'live': the session writes and is listed, once, with a count.
+  resetRosterCache();
+  const sid = `ag-unanswered-${RUN}`;
+  assert.equal((await keeper.ingestDecision(sid, '/work/app', down.fetchImpl)).write, true);
+  assert.equal((await keeper.ingestDecision(sid, '/work/app', down.fetchImpl)).write, true);
+  const mine = listed().filter(s => s.session_id === sid);
+  assert.equal(mine.length, 1);
+  assert.equal(mine[0].count, 2);
+  assert.ok(mine[0].first <= mine[0].last);
+  // A release attempt (strict) writes nothing live and is not listed; nor is anything under 'hold'.
+  await keeper.askRoster(`ag-strict-${RUN}`, down.fetchImpl, { strict: true });
+  keeper.init({ daemonConfig: { agentRosters: ['http://r1/'], agentRosterUnreachable: 'hold' } });
+  assert.equal((await keeper.ingestDecision(`ag-held-${RUN}`, '/work/app', down.fetchImpl)).write, false);
+  assert.deepEqual(listed().filter(s => s.session_id !== sid).length, before);
+  // Bounded: the oldest entries go first.
+  keeper.init({ daemonConfig: { agentRosters: ['http://r1/'] } });
+  for (let i = 0; i < 105; i++) await keeper.askRoster(`ag-many-${RUN}-${i}`, down.fetchImpl);
+  assert.equal(listed().length, 100);
+  assert.equal(listed().some(s => s.session_id === sid), false, 'the oldest was dropped');
+  assert.equal(listed().at(-1).session_id, `ag-many-${RUN}-104`);
+  resetRosterCache();
   keeper.init({ daemonConfig: {} });
 });
 

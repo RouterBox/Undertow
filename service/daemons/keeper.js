@@ -72,8 +72,10 @@ const defaults = {
   // that is on no roster). Never inferred from behaviour.
   // agentRosters: URLs of HTTP endpoints you provide, each answering with the
   // session ids that belong to automated agents. The request and response
-  // shape is in agent-roster.js. A value that is not a list of http(s) URLs is
-  // reported once at startup and means no roster.
+  // shape is in agent-roster.js. Absent or an empty list: no roster. A value
+  // that was set but holds no usable http(s) URL (a typing mistake) is NOT "no
+  // roster": it is reported at startup and in GET /undertow/keeper, and until
+  // it is fixed no held neuron is released and no session is declared human.
   agentRosters: [],
   // Only for a roster that also lists sessions which are not agents: when not
   // empty, a roster entry that has a `kind` counts only if its kind is listed here.
@@ -115,6 +117,20 @@ const turnReasons = new Map();
 let stats = { fastPathed: 0, promoted: 0, registered: 0, habituated: 0, agentIngestsDropped: 0, unknownIngestsDropped: 0, rosterUnreachable: 0 };
 // When the last 'a roster did not answer' warning was logged (one a minute).
 let rosterDownLoggedAt = -Infinity;
+// True when config agentRosters was set to something that holds no usable URL.
+let rosterConfigInvalid = false;
+// Sessions taken for a person's because no roster answered for them
+// (agentRosterUnreachable 'live'): session id -> { first, last, count }.
+// Per process, the newest ROSTER_UNANSWERED_MAX; shown in GET /undertow/keeper
+// so what they wrote meanwhile can be looked up by its origin session.
+const ROSTER_UNANSWERED_MAX = 100;
+const rosterUnanswered = new Map();
+function noteRosterUnanswered(sessionId, t) {
+  const seen = rosterUnanswered.get(sessionId);
+  if (seen) { seen.last = t; seen.count++; return; }
+  rosterUnanswered.set(sessionId, { first: t, last: t, count: 1 });
+  if (rosterUnanswered.size > ROSTER_UNANSWERED_MAX) rosterUnanswered.delete(rosterUnanswered.keys().next().value);
+}
 // Sessions whose first dropped ingest has been logged (PostToolUse fires constantly: one line each).
 const ingestDropLogged = new Set();
 
@@ -250,6 +266,8 @@ function getEntry(sessionId, cwd, explicitTier) {
   } else {
     // An explicit declaration always wins, even mid-session
     if (VALID_TIERS.has(explicitTier) && e.tier !== explicitTier) { e.tier = explicitTier; e.declared = true; dirty = true; }
+    // An entry made without a cwd (a manual override) learns it from the first event that has one.
+    if (!e.cwd && cwd) { e.cwd = cwd; dirty = true; }
     e.lastSeen = now();
   }
   return e;
@@ -270,9 +288,10 @@ const keeper = {
     }
     const rosters = validRosterUrls(config.agentRosters);
     if (rosters.problem) {
-      logFn('keeper', 'warn', `config keeper.agentRosters is malformed (${rosters.problem}): ${rosters.urls.length ? `only its ${rosters.urls.length} valid URL(s) are asked` : 'no agent roster is in use'}`);
+      logFn('keeper', 'warn', `config keeper.agentRosters is malformed (${rosters.problem}): ${rosters.urls.length ? `only its ${rosters.urls.length} valid URL(s) are asked` : 'no agent roster can be asked, so no held neuron is released and no session is declared human until it is fixed'}`);
     }
     config.agentRosters = rosters.urls;
+    rosterConfigInvalid = !!rosters.problem && rosters.urls.length === 0;
     if (!['live', 'hold'].includes(config.agentRosterUnreachable)) {
       logFn('keeper', 'warn', `config keeper.agentRosterUnreachable must be "live" or "hold": using "live"`);
       config.agentRosterUnreachable = 'live';
@@ -452,9 +471,13 @@ const keeper = {
     if (!config.enabled) return { agent: false, why: 'keeper disabled' };
     const e = ledger.get(sessionId);
     if (e && e.agentFlag) return { agent: true, why: `flagged (${e.agentFlag})` };
-    const where = String(cwd || (e && e.cwd) || '').toLowerCase();
+    // Either cwd is enough: the one the request names, or the one the ledger
+    // recorded when the session was first seen. The request's cwd is whatever
+    // the caller sends, so it can add a match but never take the ledger's away.
+    const where = [cwd, e && e.cwd].filter(Boolean).map(v => String(v).toLowerCase());
     for (const p of config.agentCwdPatterns || []) {
-      if (p && where && where.includes(String(p).toLowerCase())) return { agent: true, why: `cwd matches "${p}"` };
+      const needle = p ? String(p).toLowerCase() : '';
+      if (needle && where.some(w => w.includes(needle))) return { agent: true, why: `cwd matches "${p}"` };
     }
     return { agent: false, why: 'not flagged' };
   },
@@ -473,21 +496,30 @@ const keeper = {
    * answer is counted (rosterUnreachable) and logged at most once a minute.
    * With 'hold', or for a caller that passes { strict: true } (release of a
    * held neuron, declaring a session human: both can simply be retried),
-   * 'unknown' is returned as it is.
+   * 'unknown' is returned as it is. Each session answered 'not-listed' this
+   * way is kept in a bounded list (rosterUnansweredSessions in the snapshot).
+   *
+   * A roster setting that holds no usable URL is handled like a roster that
+   * never answers, except that a strict caller gets 'invalid' (retrying does
+   * not help: the setting has to be fixed).
    */
   async askRoster(sessionId, fetchImpl, { strict = false } = {}) {
     if (!config.enabled) return 'none';
     if (ledger.get(sessionId)?.agentFlag) return 'flagged';
-    if (!(config.agentRosters || []).length) return 'none';
-    const found = await lookupAgent(sessionId, { urls: config.agentRosters, kinds: config.agentRosterKinds, ...(fetchImpl ? { fetchImpl } : {}) });
-    if (found.status === 'agent') keeper.markAgent(sessionId, found.label);
-    if (found.status !== 'unknown') return found.status;
+    if (!rosterConfigInvalid) {
+      if (!(config.agentRosters || []).length) return 'none';
+      const found = await lookupAgent(sessionId, { urls: config.agentRosters, kinds: config.agentRosterKinds, ...(fetchImpl ? { fetchImpl } : {}) });
+      if (found.status === 'agent') keeper.markAgent(sessionId, found.label);
+      if (found.status !== 'unknown') return found.status;
+    }
     stats.rosterUnreachable++;
+    if (strict && rosterConfigInvalid) return 'invalid';
     const live = !strict && config.agentRosterUnreachable !== 'hold';
     const t = now();
+    if (live) noteRosterUnanswered(sessionId, t);
     if (t - rosterDownLoggedAt >= 60_000) {
       rosterDownLoggedAt = t;
-      logFn('keeper', 'warn', `an agent roster did not answer: a session it has never listed is treated as ${config.agentRosterUnreachable === 'hold' ? 'unknown (its turns are held, its ingests dropped)' : "a person's (it writes as usual)"} until the roster answers (keeper.agentRosterUnreachable); repeats are counted in GET /undertow/keeper, not logged`);
+      logFn('keeper', 'warn', `${rosterConfigInvalid ? 'config keeper.agentRosters holds no usable URL' : 'an agent roster did not answer'}: a session ${rosterConfigInvalid ? 'not yet known as an agent' : 'it has never listed'} is treated as ${config.agentRosterUnreachable === 'hold' ? 'unknown (its turns are held, its ingests dropped)' : "a person's (it writes as usual)"} until ${rosterConfigInvalid ? 'the setting is fixed' : 'the roster answers'} (keeper.agentRosterUnreachable); repeats are counted in GET /undertow/keeper, not logged`);
     }
     return live ? 'not-listed' : 'unknown';
   },
@@ -572,6 +604,7 @@ const keeper = {
     const roster = await keeper.askRoster(sessionId, fetchImpl, { strict: true });
     if (roster === 'agent' || roster === 'flagged') return { ok: false, reason: 'an agent roster lists this session: it is an agent session' };
     if (roster === 'unknown') return { ok: false, reason: 'an agent roster did not answer, so this session cannot be confirmed as human: try again' };
+    if (roster === 'invalid') return { ok: false, reason: 'config keeper.agentRosters is set but holds no usable URL, so this session cannot be confirmed as human: fix the setting' };
     return { ok: keeper.setKind(sessionId, 'human'), reason: null };
   },
 
@@ -610,7 +643,11 @@ const keeper = {
       sessions.push({ session: String(id).slice(0, 8), tier: e.tier, kind: k.kind, why: k.why, cwd: e.cwd || null, lastSeen: e.lastSeen || 0 });
     }
     sessions.sort((a, b) => b.lastSeen - a.lastSeen);
-    return { enabled: config.enabled, ledgerSize: ledger.size, byTier, byKind, agentSessions, ...stats, sessions: sessions.slice(0, 50), config };
+    // agentRoster: 'off' (none configured), 'configured', or 'invalid' (the
+    // setting holds no usable URL: releases are refused until it is fixed).
+    const agentRoster = rosterConfigInvalid ? 'invalid' : ((config.agentRosters || []).length ? 'configured' : 'off');
+    const rosterUnansweredSessions = [...rosterUnanswered].map(([session_id, s]) => ({ session_id, ...s }));
+    return { enabled: config.enabled, ledgerSize: ledger.size, byTier, byKind, agentSessions, agentRoster, ...stats, rosterUnansweredSessions, sessions: sessions.slice(0, 50), config };
   },
 };
 

@@ -468,13 +468,32 @@ test('release classifies by the request cwd when one is given', async () => {
     hookSession(sid, 'C:/work/app');
     const fetchImpl = rosterUp([]);
     assert.equal((await canRelease(keeper, sid, { fetchImpl })).ok, true);
-    const r = await canRelease(keeper, sid, { cwd: 'C:/github/RobotYard/worker', fetchImpl });
+    const r = await canRelease(keeper, sid, { cwd: '/srv/RobotYard/worker', fetchImpl });
     assert.equal(r.ok, false);
     assert.match(r.reason, /agent session \(cwd matches "RobotYard"\)/);
   } finally {
     resetRosterCache();
     keeper.init({ daemonConfig: BASE_CFG });
   }
+});
+
+test('the request cwd cannot take the ledger cwd away: an agent by its ledger cwd is refused whatever cwd the release names', async () => {
+  // No roster: the cwd pattern is all there is, so it must not be overridable by the caller.
+  const sid = id('rel-cwd-override');
+  hookSession(sid, '/srv/RobotYard/app');
+  assert.equal((await canRelease(keeper, sid)).ok, false, 'refused with no cwd in the request');
+  for (const cwd of ['/srv/other/project', 'C:/work/app']) {
+    const r = await canRelease(keeper, sid, { cwd });
+    assert.equal(r.ok, false, `refused with request cwd ${cwd}`);
+    assert.match(r.reason, /agent session \(cwd matches "RobotYard"\)/);
+    assert.equal(keeper.isAgentSession(sid, cwd).agent, true);
+    assert.equal(keeper.sessionKind(sid, cwd).kind, 'agent');
+  }
+  // An entry made without a cwd (a manual tier) learns it from the first event that has one.
+  const late = id('rel-cwd-late');
+  keeper.setTier(late, 'conscious');
+  hookSession(late, '/srv/RobotYard/app');
+  assert.equal((await canRelease(keeper, late, { cwd: '/srv/other/project' })).ok, false);
 });
 
 test('declaring a session human asks the roster first: refused when listed or when the roster does not answer', async () => {
