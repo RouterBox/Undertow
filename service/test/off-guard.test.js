@@ -1,19 +1,19 @@
-// Tier 'off' excludes a place from Undertow entirely. The hook routes already
+// Tier 'off' excludes a folder or a session from Undertow entirely. The hook routes already
 // return nothing for an off session; this guard refuses everything else (the
 // MCP tools' routes and plain HTTP) when the request names an off cwd or an off
 // session. Stubs only: no Neo4j, no network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import keeper, { offPlaceGuard } from '../daemons/keeper.js';
+import keeper, { offGuard } from '../daemons/keeper.js';
 
 // The Keeper persists its ledger to disk, so ids are unique per run.
 const RUN = Date.now().toString(36);
-const OFF_CWD = '/places/excluded-place/project';
-const DRONE_CWD = '/places/robot-farm/job';
+const OFF_CWD = '/work/excluded-folder/project';
+const DRONE_CWD = '/work/robot-farm/job';
 const HOOK_ROUTES = ['/undertow/query', '/undertow/session-start', '/undertow/ingest', '/undertow/summarize', '/undertow/rehydrate'];
 
 function init(extra = {}) {
-  keeper.init({ daemonConfig: { cwdRules: [{ pattern: 'excluded-place', tier: 'off' }, { pattern: 'robot-farm', tier: 'drone' }], ...extra }, log: () => {} });
+  keeper.init({ daemonConfig: { cwdRules: [{ pattern: 'excluded-folder', tier: 'off' }, { pattern: 'robot-farm', tier: 'drone' }], ...extra }, log: () => {} });
 }
 
 // Run the guard against a fake request; says what the client would get.
@@ -27,7 +27,7 @@ function send(guard, { method = 'GET', path, body, query } = {}) {
 test('helpers: cwdIsOff follows the cwd rules; sessionIsOff reads the ledger and never creates an entry', () => {
   init();
   assert.equal(keeper.cwdIsOff(OFF_CWD), true);
-  assert.equal(keeper.cwdIsOff('C:\\Places\\Excluded-Place\\x'), true, 'case-insensitive, like the rules');
+  assert.equal(keeper.cwdIsOff('D:\\Work\\Excluded-Folder\\x'), true, 'case-insensitive, like the rules');
   assert.equal(keeper.cwdIsOff(DRONE_CWD), false);
   assert.equal(keeper.cwdIsOff('/work/app'), false);
   assert.equal(keeper.cwdIsOff(undefined), false);
@@ -43,21 +43,21 @@ test('helpers: cwdIsOff follows the cwd rules; sessionIsOff reads the ledger and
 test('an MCP query from an off folder, with no session id, is refused', () => {
   init();
   const logs = [];
-  const guard = offPlaceGuard({ log: (...a) => logs.push(a) });
+  const guard = offGuard({ log: (...a) => logs.push(a) });
   const r = send(guard, { method: 'POST', path: '/undertow/query', body: { via: 'mcp', cwd: OFF_CWD, prompt: 'what do you know' } });
   assert.equal(r.nexted, false);
   assert.equal(r.status, 403);
   assert.match(r.json.error, /excluded from Undertow/);
   assert.equal(logs.length, 1);
   assert.equal(logs[0][1], 'warn');
-  assert.doesNotMatch(JSON.stringify(logs[0]), /excluded-place/, 'the log says a rule matched, not which folder');
+  assert.doesNotMatch(JSON.stringify(logs[0]), /excluded-folder/, 'the log says a rule matched, not which folder');
 });
 
 test('an off session id is refused on the tool and HTTP routes', () => {
   init();
   const sid = `off-routes-${RUN}`;
   keeper.register(sid, OFF_CWD);
-  const guard = offPlaceGuard();
+  const guard = offGuard();
   for (const path of ['/undertow/neuron', '/undertow/held', '/undertow/stats', '/undertow/logs', '/undertow/patterns', '/undertow/health']) {
     const r = send(guard, { method: 'GET', path, query: { session_id: sid } });
     assert.equal(r.status, 403, path);
@@ -76,7 +76,7 @@ test('hook calls are left to their routes, which already answer an off session w
   init();
   const sid = `off-hooks-${RUN}`;
   keeper.register(sid, OFF_CWD);
-  const guard = offPlaceGuard();
+  const guard = offGuard();
   for (const path of HOOK_ROUTES) {
     const r = send(guard, { method: 'POST', path, body: { session_id: sid, cwd: OFF_CWD, hook_event_name: 'Stop' } });
     assert.equal(r.nexted, true, path);
@@ -89,7 +89,7 @@ test('hook calls are left to their routes, which already answer an off session w
 test('everyone else is unaffected: ordinary folder, drone folder, no cwd, unknown session', () => {
   init();
   const logs = [];
-  const guard = offPlaceGuard({ log: (...a) => logs.push(a) });
+  const guard = offGuard({ log: (...a) => logs.push(a) });
   const cases = [
     { method: 'POST', path: '/undertow/query', body: { via: 'mcp', cwd: '/work/app', prompt: 'q' } },
     { method: 'POST', path: '/undertow/query', body: { via: 'mcp', cwd: DRONE_CWD, prompt: 'q' } },
@@ -105,7 +105,7 @@ test('everyone else is unaffected: ordinary folder, drone folder, no cwd, unknow
 
 test('with the Keeper disabled nothing is refused', () => {
   init({ enabled: false });
-  const guard = offPlaceGuard();
+  const guard = offGuard();
   assert.equal(send(guard, { method: 'GET', path: '/undertow/stats', query: { cwd: OFF_CWD } }).nexted, true);
   init({ enabled: true });
 });
@@ -114,7 +114,7 @@ test('refusals are logged at most once a minute per route', () => {
   init();
   const logs = [];
   let t = 1_000_000;
-  const guard = offPlaceGuard({ log: (...a) => logs.push(a), now: () => t });
+  const guard = offGuard({ log: (...a) => logs.push(a), now: () => t });
   const req = { method: 'GET', path: '/undertow/stats', query: { cwd: OFF_CWD, session_id: 'abcdefgh-rest-of-id' } };
   for (let i = 0; i < 5; i++) assert.equal(send(guard, req).status, 403);
   assert.equal(logs.length, 1);
@@ -128,7 +128,7 @@ test('refusals are logged at most once a minute per route', () => {
 
 test('caller_cwd (the folder the standalone MCP server reports) is read by the guard, on tool and hook routes alike', () => {
   init();
-  const guard = offPlaceGuard();
+  const guard = offGuard();
   // A tool call to the query route from an off folder: no session id, no via, only caller_cwd.
   const q = send(guard, { method: 'POST', path: '/undertow/query', body: { prompt: 'anything', caller_cwd: OFF_CWD } });
   assert.equal(q.status, 403);
@@ -143,4 +143,40 @@ test('caller_cwd (the folder the standalone MCP server reports) is read by the g
     assert.equal(send(guard, { method: 'POST', path: '/undertow/query', body: { prompt: 'x', caller_cwd: cwd } }).nexted, true);
     assert.equal(send(guard, { path: '/undertow/stats', query: { caller_cwd: cwd } }).nexted, true);
   }
+});
+
+test("the manual override can lift an 'off': POST /undertow/keeper names the session it changes, not the caller", () => {
+  init();
+  const guard = offGuard();
+  const sid = `off-lift-${RUN}`;
+  keeper.setTier(sid, 'off');
+  assert.equal(keeper.sessionIsOff(sid), true);
+  // Every other route refuses this session...
+  assert.equal(send(guard, { method: 'POST', path: '/undertow/chase', body: { session_id: sid, neuron: 'n' } }).status, 403);
+  // ...the override route lets the request through, so the tier can be changed back.
+  const r = send(guard, { method: 'POST', path: '/undertow/keeper', body: { session_id: sid, tier: 'conscious' } });
+  assert.equal(r.nexted, true);
+  assert.equal(r.status, 200);
+  keeper.setTier(sid, 'conscious'); // what the route does next
+  assert.equal(keeper.sessionIsOff(sid), false);
+  assert.equal(send(guard, { method: 'POST', path: '/undertow/chase', body: { session_id: sid, neuron: 'n' } }).nexted, true);
+  // A request that names an off folder is still refused there, as everywhere.
+  assert.equal(send(guard, { method: 'POST', path: '/undertow/keeper', body: { session_id: sid, tier: 'conscious', cwd: OFF_CWD } }).status, 403);
+});
+
+test('the query gate and the off guard recognise a tool call by the same rule (via mcp, or caller_cwd)', async () => {
+  init();
+  const { toolCall } = await import('../daemons/keeper.js');
+  // A standalone MCP server that reports its folder and sends no `via`.
+  const req = { body: { session_id: `off-gate-${RUN}`, prompt: 'what do we know about the oven', caller_cwd: '/work/app' } };
+  assert.equal(toolCall(req).tool, true);
+  for (let i = 0; i < 2; i++) {
+    const g = keeper.gateQuery(req.body.session_id, req.body.cwd, undefined, req.body.prompt, toolCall(req).tool);
+    assert.deepEqual(g, { tier: 'conscious', promoted: false, habituated: false, reason: null }, 'answered, and a repeat is not habituated');
+  }
+  assert.equal(keeper.knows(req.body.session_id), false, "no ledger entry: it is not counted as a person's prompt");
+  // A hook prompt (neither marker) still goes through the turn-taking gate.
+  const hook = { body: { session_id: `off-gate-hook-${RUN}`, prompt: 'a person asks' } };
+  assert.equal(keeper.gateQuery(hook.body.session_id, undefined, undefined, hook.body.prompt, toolCall(hook).tool).tier, 'candidate');
+  assert.equal(keeper.knows(hook.body.session_id), true);
 });

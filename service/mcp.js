@@ -32,6 +32,24 @@ export const MCP_TOOL_NAMES = Object.freeze([
 // This endpoint runs inside the service, so it cannot see the session's folder
 // itself; a client that wants a Keeper cwd rule honoured for its tool calls
 // sends it (in a Claude Code MCP entry: "headers": { "X-Undertow-Cwd": "<folder>" }).
+//
+// KNOWN LIMIT of the Keeper's 'off' tier on this endpoint. A tool call is
+// refused for an off folder or session (keeper.js: offGuard) only when the
+// service can tell where it comes from, which is one of:
+//   - this header (static per MCP entry, so it suits a project-scoped entry,
+//     not one user-scoped entry shared by every folder);
+//   - a `cwd` argument the tool was given (undertow_query);
+//   - a `session_id` argument that is the session's real id: the hooks
+//     registered that id at tier 'off', and the ledger is checked on every call.
+// A call that carries none of these cannot be attributed: undertow_stats,
+// undertow_patterns, undertow_logs, undertow_health_check and undertow_correct
+// take no session id at all, and the other tools accept any string as one. So
+// a session in an off folder that reaches this endpoint through an MCP entry
+// without the header can still READ memory. Nothing in a stateless MCP request
+// identifies the caller's folder, so this cannot be closed here; where an off
+// folder must not read memory, give that folder no Undertow MCP entry (or one
+// that sends the header), or put UNDERTOW_API_TOKEN on the service and keep
+// the token away from it.
 export const CALLER_CWD_HEADER = 'x-undertow-cwd';
 
 /** Build a dispatch() that calls this service's own HTTP routes at baseUrl. */
@@ -81,7 +99,7 @@ function mutationsDisabled(what) {
 export function createUndertowMcpServer({ dispatch, version = '0.1.0', allowMutations = false, callerCwd = null }) {
   // Every tool call says where it comes from: via 'mcp', and the caller's folder
   // when the client declared one (mountMcp reads it from the X-Undertow-Cwd
-  // request header). The service uses it to refuse a place the Keeper excludes.
+  // request header). The service uses it to refuse a folder the Keeper excludes.
   // In the body for POST, in the query string for GET. A cwd the tool itself
   // was given (undertow_query) is kept only when the client declared none.
   const call = async (method, path, opts = {}) => {

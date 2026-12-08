@@ -44,7 +44,6 @@ test('/mcp lists the 12 Undertow tools', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(t => t.name).sort(), [...MCP_TOOL_NAMES].sort());
   assert.equal(tools.length, 12);
-  for (const t of tools) assert.doesNotMatch(t.description, /RouterBox/);
   await client.close();
 });
 
@@ -155,17 +154,17 @@ test('/mcp says where a call comes from: via on every tool call, and the folder 
 
   // The client declares its folder in the X-Undertow-Cwd header: every call carries it,
   // in the body for POST and the query string for GET, and it wins over a tool argument.
-  const placed = await connect(url, { headers: { 'X-Undertow-Cwd': '/places/excluded' } });
-  await placed.callTool({ name: 'undertow_query', arguments: { session_id: 's1', prompt: 'q', cwd: '/somewhere/else' } });
-  assert.equal(calls.at(-1).body.cwd, '/places/excluded');
+  const declared = await connect(url, { headers: { 'X-Undertow-Cwd': '/work/excluded' } });
+  await declared.callTool({ name: 'undertow_query', arguments: { session_id: 's1', prompt: 'q', cwd: '/somewhere/else' } });
+  assert.equal(calls.at(-1).body.cwd, '/work/excluded');
   assert.equal(calls.at(-1).body.via, 'mcp');
-  await placed.callTool({ name: 'undertow_chase', arguments: { session_id: 's1', neuron: 'n' } });
-  assert.equal(calls.at(-1).body.cwd, '/places/excluded');
+  await declared.callTool({ name: 'undertow_chase', arguments: { session_id: 's1', neuron: 'n' } });
+  assert.equal(calls.at(-1).body.cwd, '/work/excluded');
   for (const [name, args] of [['undertow_stats', {}], ['undertow_patterns', {}], ['undertow_health_check', {}], ['undertow_logs', { lines: 5 }], ['undertow_held', {}], ['undertow_neighbors', { name: 'n' }]]) {
-    await placed.callTool({ name, arguments: args });
+    await declared.callTool({ name, arguments: args });
     assert.equal(calls.at(-1).method, 'GET', name);
-    assert.equal(calls.at(-1).query.cwd, '/places/excluded', name);
+    assert.equal(calls.at(-1).query.cwd, '/work/excluded', name);
     assert.equal(calls.at(-1).query.via, 'mcp', name);
   }
-  await placed.close();
+  await declared.close();
 });

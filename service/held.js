@@ -27,7 +27,7 @@ const counters = {
   skippedNameTaken: 0,    // offered, but a live or held neuron already has the name
   skippedEcho: 0,         // offered, but it restates a neuron injected into the same session minutes before
   heldWritten: 0,         // written into the held tier
-  heldOnUnknownTurns: 0,  // ...turns held because a launcher roster did not answer (the session may be a person's)
+  heldOnUnknownTurns: 0,  // ...turns held because an agent roster did not answer (the session may be a person's; only with agentRosterUnreachable 'hold')
   heldOnUnknownInsights: 0,    // ...insights of any kind held from such turns
   heldUpdates: 0,              // ...updates to existing neurons such turns offered: held as carriers, applied on release
   released: 0,            // moved to the live graph by a human session
@@ -76,11 +76,14 @@ export function packConnections(connections, targetOf, selfName) {
   return out.length ? JSON.stringify(out) : null;
 }
 
-/** True when a current (non-superseded) held neuron has this name. */
-export async function isHeld({ runCypher, name }) {
+/**
+ * True when a current (non-superseded) held neuron has this name, or, when
+ * `uid` is given instead, this uid (or uid prefix, as releaseHeld matches it).
+ */
+export async function isHeld({ runCypher, name = null, uid = null }) {
   const rows = await runCypher(
-    `MATCH (n:Neuron {name: $name}) WHERE n.namespace = $held AND n.superseded IS NULL RETURN n.name AS name LIMIT 1`,
-    { name, held: HELD_NAMESPACE }
+    `MATCH (n:Neuron) WHERE n.namespace = $held AND n.superseded IS NULL AND ${uid ? 'toLower(n.uid) STARTS WITH $uid' : 'n.name = $name'} RETURN n.name AS name LIMIT 1`,
+    { name, uid: uid ? String(uid).toLowerCase() : null, held: HELD_NAMESPACE }
   );
   return rows.length > 0;
 }
@@ -90,12 +93,19 @@ export async function isHeld({ runCypher, name }) {
  * person's, which takes all of:
  *   - a session id, with a ledger entry that real hook traffic made (an entry
  *     created by a bare POST does not qualify);
- *   - a launcher roster is configured, answered, and does not list the session
- *     (asked on every path, also for a session declared human: a roster's fact
- *     beats a declaration, and when no roster is configured nobody can vouch
- *     that the caller is not an agent, so nothing is released);
+ *   - if an agent roster is configured: it answered and does not list the
+ *     session (asked on every path, also for a session declared human: a
+ *     roster's fact beats a declaration; while a roster does not answer
+ *     nothing is released, whatever agentRosterUnreachable says, because a
+ *     release can simply be asked for again);
  *   - the session is not an agent by declaration or by its cwd (the request's
  *     cwd when given, else the one in the ledger).
+ * With no roster configured the last two rules are all there is to go on, and
+ * they decide: on an install that marks agents by cwd pattern or by
+ * declaration only, any other hook-driven session is a person's and may
+ * release. The same holds after the agent-session settings are removed again:
+ * what was held stays held (never flashed, listed by GET /undertow/held) until
+ * a session chases it or gives it a used/useful verdict.
  * Returns { ok, reason }.
  * (The id is whatever the caller sent. This stops an agent releasing its own
  * insight through ordinary tool use; a caller on the loopback interface that
@@ -111,15 +121,12 @@ export async function canRelease(keeper, sessionId, { cwd = null, fetchImpl } = 
   if (!keeper.fromHooks(sessionId)) {
     return { ok: false, reason: 'no hook traffic has been seen for this session_id: a held neuron is released only by a session whose hooks reach Undertow' };
   }
-  const roster = await keeper.askRoster(sessionId, fetchImpl);
-  if (roster === 'none') {
-    return { ok: false, reason: 'no launcher roster is configured (keeper.agentRosters), so no session can be confirmed as human: held neurons cannot be released through this endpoint' };
-  }
+  const roster = await keeper.askRoster(sessionId, fetchImpl, { strict: true });
   if (roster === 'agent' || roster === 'flagged') {
-    return { ok: false, reason: 'agent session (a launcher roster lists it): an agent cannot release a held neuron' };
+    return { ok: false, reason: 'agent session (an agent roster lists it): an agent cannot release a held neuron' };
   }
   if (roster === 'unknown') {
-    return { ok: false, reason: 'a launcher roster did not answer, so this session cannot be confirmed as human: try again' };
+    return { ok: false, reason: 'an agent roster did not answer, so this session cannot be confirmed as human: try again' };
   }
   const { kind, why } = keeper.sessionKind(sessionId, cwd);
   if (kind !== 'human') return { ok: false, reason: `agent session (${why}): an agent cannot release a held neuron` };

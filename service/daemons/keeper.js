@@ -18,7 +18,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
-import { lookupAgent } from '../agent-roster.js';
+import { lookupAgent, validRosterUrls } from '../agent-roster.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // UNDERTOW_KEEPER_LEDGER overrides the ledger file (the test run points it at a temp dir).
@@ -55,21 +55,41 @@ const defaults = {
   habituationMaxPrompts: 30,
   // Agentic promotion: deep agentic work is one substantial prompt followed by
   // hours of tool use — it never accumulates proseTurns, so prompt-count alone
-  // silently starves real humans (2026-09-08 downstream report: 6 days, 125
+  // silently starves real humans (seen in practice: 6 days, 125
   // gated events, zero promotions). Sustained tool volume over a long-lived
   // session is corroborating evidence of a live human; scheduler one-shots and
   // heartbeat ticks are short-lived and never reach both thresholds.
   agenticToolEvents: 150,
   agenticMinHours: 1,
   // cwd substring rules for owned automation (checked case-insensitively),
-  // e.g. { pattern: 'my-automation-worktrees', tier: 'drone' }. Empty by default.
+  // e.g. { pattern: 'ci-runner', tier: 'drone' }. Empty by default.
   cwdRules: [],
-  // Agent sessions (see docs/KEEPER.md). A session is an agent session when a
-  // launcher's roster lists its id, or its cwd contains one of the patterns
-  // below (case-insensitive; for an agent that is on no roster). Never
-  // inferred from behaviour.
-  agentRosters: [],              // URLs, each returning the sessions a launcher runs
-  agentRosterKinds: ['spawned'], // a roster entry with a `kind` counts only if it is one of these
+  // Agent sessions (see docs/KEEPER.md). OFF BY DEFAULT: with agentRosters and
+  // agentCwdPatterns both empty, and no session declared an agent by hand,
+  // every session is a person's, nothing is held and no roster is ever asked.
+  // A session is an agent session when an agent roster lists its id, or its
+  // cwd contains one of the patterns below (case-insensitive; for an agent
+  // that is on no roster). Never inferred from behaviour.
+  // agentRosters: URLs of HTTP endpoints you provide, each answering with the
+  // session ids that belong to automated agents. The request and response
+  // shape is in agent-roster.js. A value that is not a list of http(s) URLs is
+  // reported once at startup and means no roster.
+  agentRosters: [],
+  // Only for a roster that also lists sessions which are not agents: when not
+  // empty, a roster entry that has a `kind` counts only if its kind is listed here.
+  agentRosterKinds: [],
+  // What a session is taken for while a roster does not answer and has never
+  // listed it:
+  //   'live' (default): a person's. Its insights, updates and ingests are
+  //           written as usual, so a roster outage never costs a person their
+  //           memory. The price: an agent session first seen during the outage
+  //           writes live until the roster answers again.
+  //   'hold': unknown. Everything its turns offer is held and its ingests are
+  //           dropped until the roster answers; what was held is released one
+  //           neuron at a time (a chase or a used/useful verdict).
+  // Release of a held neuron and declaring a session human always wait for
+  // the roster, whichever is set here.
+  agentRosterUnreachable: 'live',
   agentCwdPatterns: [],
   // false: what Dreamer writes from an agent session goes through the held
   // tier (durable kinds only, held until a human session uses it).
@@ -92,13 +112,15 @@ let logFn = () => {};
 // In-memory only (turn-scoped; a stale flag surviving a restart would wrongly
 // skip a later Stop). Absent key = the latest prompt was not habituated.
 const turnReasons = new Map();
-let stats = { fastPathed: 0, promoted: 0, registered: 0, habituated: 0, agentIngestsDropped: 0, unknownIngestsDropped: 0 };
+let stats = { fastPathed: 0, promoted: 0, registered: 0, habituated: 0, agentIngestsDropped: 0, unknownIngestsDropped: 0, rosterUnreachable: 0 };
+// When the last 'a roster did not answer' warning was logged (one a minute).
+let rosterDownLoggedAt = -Infinity;
 // Sessions whose first dropped ingest has been logged (PostToolUse fires constantly: one line each).
 const ingestDropLogged = new Set();
 
 // A prompt that is harness plumbing rather than a human thought — task
 // notifications, system reminders — never deserves the involuntary layer.
-// (2026-09-01 audit: 74% of full pipeline runs were leaked loop ticks whose
+// (In one audit 74% of full pipeline runs were leaked loop ticks whose
 // letter-only task ids slipped past digit-based normalization.)
 function isSystemPlumbing(text) {
   const t = String(text || '');
@@ -198,7 +220,7 @@ function cwdRuleTier(cwd) {
 
 // A service-side default for sessions that declare nothing. Stock Claude Code
 // hooks cannot put undertow_tier in the payload (that contract only exists for
-// payload-constructing clients like the OpenClaw plugin), so hook-only users
+// clients that build the payload themselves), so hook-only users
 // need an env knob. Applied at entry creation only — it must never override a
 // ledger tier that behavioral promotion already earned.
 function defaultTier() {
@@ -237,6 +259,24 @@ const keeper = {
   init({ log, daemonConfig } = {}) {
     if (log) logFn = log;
     if (daemonConfig) config = { ...defaults, ...daemonConfig, cwdRules: daemonConfig.cwdRules || defaults.cwdRules };
+    // Validate the list-valued keys once, here. A malformed value must read as
+    // 'not configured', never as a rule that matches everything or a roster
+    // that never answers. One warning each; the values are not echoed.
+    for (const key of ['cwdRules', 'agentCwdPatterns', 'agentRosterKinds']) {
+      if (!Array.isArray(config[key])) {
+        logFn('keeper', 'warn', `config keeper.${key} is not a list: ignored (treated as empty)`);
+        config[key] = [];
+      }
+    }
+    const rosters = validRosterUrls(config.agentRosters);
+    if (rosters.problem) {
+      logFn('keeper', 'warn', `config keeper.agentRosters is malformed (${rosters.problem}): ${rosters.urls.length ? `only its ${rosters.urls.length} valid URL(s) are asked` : 'no agent roster is in use'}`);
+    }
+    config.agentRosters = rosters.urls;
+    if (!['live', 'hold'].includes(config.agentRosterUnreachable)) {
+      logFn('keeper', 'warn', `config keeper.agentRosterUnreachable must be "live" or "hold": using "live"`);
+      config.agentRosterUnreachable = 'live';
+    }
     loadLedger();
     expireOld();
     setInterval(() => { expireOld(); persist(); }, 60_000).unref?.();
@@ -332,7 +372,7 @@ const keeper = {
 
   isConscious(sessionId) { return keeper.tierOf(sessionId) === 'conscious'; },
 
-  /** True when a cwd rule puts this folder at tier 'off' (the place is excluded from Undertow). */
+  /** True when a cwd rule puts this folder at tier 'off' (the folder is excluded from Undertow). */
   cwdIsOff(cwd) { return config.enabled && cwdRuleTier(cwd) === 'off'; },
 
   /** True when the ledger knows this session and its tier is 'off'. Never creates an entry. */
@@ -363,13 +403,16 @@ const keeper = {
   },
 
   /**
-   * The gate for POST /undertow/query. A call from the undertow_query MCP tool
-   * (via 'mcp') is a deliberate request, not a person's prompt: it earns no
+   * The gate for POST /undertow/query. A tool call (the undertow_query MCP
+   * tool) is a deliberate request, not a person's prompt: it earns no
    * turn-taking credit and no habituation, creates no ledger entry, and is
    * answered whatever the session's tier (unless that tier is 'off').
+   * `tool` is toolCall(req).tool, so this gate, the ingest route and the off
+   * guard all recognise a tool call by the same rule. (The string 'mcp' is
+   * still accepted in its place.)
    */
-  gateQuery(sessionId, cwd, explicitTier, promptText, via) {
-    if (via !== 'mcp') return keeper.recordPrompt(sessionId, cwd, explicitTier, promptText);
+  gateQuery(sessionId, cwd, explicitTier, promptText, tool) {
+    if (tool !== true && tool !== 'mcp') return keeper.recordPrompt(sessionId, cwd, explicitTier, promptText);
     const off = config.enabled && ledger.get(sessionId)?.tier === 'off';
     return { tier: off ? 'off' : 'conscious', promoted: false, habituated: false, reason: null };
   },
@@ -419,16 +462,34 @@ const keeper = {
   /**
    * Ask the configured rosters about a session not yet flagged and remember a
    * hit. Returns 'flagged' (already known as an agent), 'none' (no roster
-   * configured), or the lookup's 'agent', 'not-listed' or 'unknown' (a roster
-   * did not answer). Waits at most the roster timeout.
+   * configured: nothing is asked, no request is made), or the lookup's
+   * 'agent', 'not-listed' or 'unknown'. Waits at most the roster timeout.
+   *
+   * 'unknown' means a roster did not answer and has never listed the session.
+   * What that is taken for is config agentRosterUnreachable: by default
+   * ('live') it is reported here as 'not-listed', so the callers that decide
+   * what a session may WRITE (Dreamer at Stop, ingestDecision) treat the
+   * session as a person's and an outage costs nobody their memory; each such
+   * answer is counted (rosterUnreachable) and logged at most once a minute.
+   * With 'hold', or for a caller that passes { strict: true } (release of a
+   * held neuron, declaring a session human: both can simply be retried),
+   * 'unknown' is returned as it is.
    */
-  async askRoster(sessionId, fetchImpl) {
+  async askRoster(sessionId, fetchImpl, { strict = false } = {}) {
     if (!config.enabled) return 'none';
     if (ledger.get(sessionId)?.agentFlag) return 'flagged';
     if (!(config.agentRosters || []).length) return 'none';
     const found = await lookupAgent(sessionId, { urls: config.agentRosters, kinds: config.agentRosterKinds, ...(fetchImpl ? { fetchImpl } : {}) });
     if (found.status === 'agent') keeper.markAgent(sessionId, found.label);
-    return found.status;
+    if (found.status !== 'unknown') return found.status;
+    stats.rosterUnreachable++;
+    const live = !strict && config.agentRosterUnreachable !== 'hold';
+    const t = now();
+    if (t - rosterDownLoggedAt >= 60_000) {
+      rosterDownLoggedAt = t;
+      logFn('keeper', 'warn', `an agent roster did not answer: a session it has never listed is treated as ${config.agentRosterUnreachable === 'hold' ? 'unknown (its turns are held, its ingests dropped)' : "a person's (it writes as usual)"} until the roster answers (keeper.agentRosterUnreachable); repeats are counted in GET /undertow/keeper, not logged`);
+    }
+    return live ? 'not-listed' : 'unknown';
   },
 
   /**
@@ -443,10 +504,10 @@ const keeper = {
 
   /**
    * May Gobble write what this session's tool event produced? Not from an
-   * agent session, and not from a session a configured roster could not answer
-   * for: tool output can carry anything the agent read, and a lost tool-output
-   * episode costs nothing. With no roster configured and no cwd match, or with
-   * config agentIngest on, the answer is yes. Counts each refusal and logs the
+   * agent session: tool output can carry anything the agent read. A session a
+   * roster could not answer for writes as usual, unless config
+   * agentRosterUnreachable is 'hold' (see askRoster). With no roster
+   * configured and no cwd match, or with config agentIngest on, the answer is yes. Counts each refusal and logs the
    * first one per session. Call it only after the hook response has been sent.
    * Returns { write, why }.
    */
@@ -474,7 +535,7 @@ const keeper = {
    * inferred from behaviour. In order:
    *   1. declared with setKind (POST /undertow/keeper {kind}); except that a
    *      session a roster listed stays an agent even when declared human
-   *   2. flagged as an agent: a launcher's roster listed its id (markAgent)
+   *   2. flagged as an agent: an agent roster listed its id (markAgent)
    *   3. cwd matches one of config.agentCwdPatterns
    * (2 and 3 are isAgentSession. The rosters are asked by resolveAgent, which
    * is async: call it first wherever the answer matters.)
@@ -484,7 +545,7 @@ const keeper = {
   sessionKind(sessionId, cwd) {
     if (!config.enabled) return { kind: 'human', why: 'keeper disabled' };
     const e = ledger.get(sessionId);
-    // A launcher's roster is a fact: it beats a declaration of human.
+    // A roster's listing is a fact: it beats a declaration of human.
     if (e && e.agentFlag && e.declaredKind === 'human') return noteKind(e, sessionId, { kind: 'agent', why: `flagged (${e.agentFlag})` });
     // So is the directory list: a session working in a listed directory is an
     // agent session whatever an (old) declaration of human says.
@@ -508,9 +569,9 @@ const keeper = {
   async declareHuman(sessionId, fetchImpl, cwd) {
     const listed = keeper.isAgentSession(sessionId, cwd);
     if (listed.agent) return { ok: false, reason: `this is an agent session (${listed.why}): it cannot be declared human` };
-    const roster = await keeper.askRoster(sessionId, fetchImpl);
-    if (roster === 'agent' || roster === 'flagged') return { ok: false, reason: 'a launcher roster lists this session: it is an agent session' };
-    if (roster === 'unknown') return { ok: false, reason: 'a launcher roster did not answer, so this session cannot be confirmed as human: try again' };
+    const roster = await keeper.askRoster(sessionId, fetchImpl, { strict: true });
+    if (roster === 'agent' || roster === 'flagged') return { ok: false, reason: 'an agent roster lists this session: it is an agent session' };
+    if (roster === 'unknown') return { ok: false, reason: 'an agent roster did not answer, so this session cannot be confirmed as human: try again' };
     return { ok: keeper.setKind(sessionId, 'human'), reason: null };
   },
 
@@ -591,18 +652,24 @@ export function ingestIntent(req) {
 // Hook routes answer an off session with an empty result themselves.
 const OFF_GUARD_HOOK_ROUTES = ['/undertow/query', '/undertow/session-start', '/undertow/ingest', '/undertow/summarize', '/undertow/rehydrate'];
 
+// POST /undertow/keeper names the session it CHANGES, not the session that
+// calls: it is the operator's manual override, and it must be able to lift an
+// 'off'. The session id in its body therefore never gets it refused.
+const OFF_GUARD_TARGET_ROUTES = ['/undertow/keeper'];
+
 /**
- * Express middleware: tier 'off' excludes a place from Undertow entirely, the
- * MCP tools and the plain HTTP routes as well as the hooks. A request is refused
+ * Express middleware: tier 'off' excludes a folder or a session from Undertow
+ * entirely, the MCP tools and the plain HTTP routes as well as the hooks. A request is refused
  * when the cwd it names (body or query) matches a cwd rule with tier 'off', or
  * the session_id it names belongs to a ledger entry at tier 'off'. Hook calls
  * are left to their routes, which already return nothing for an off session; a
  * tool call to a hook route (via 'mcp') is refused here like any other.
- * Mount after the JSON body parser. The cwd is whatever the caller sends: this
- * stops a session in an excluded folder from reading memory through the tools
- * it is given, not a process that calls the HTTP API and leaves the cwd out.
+ * Mount after the JSON body parser. The cwd and the session id are whatever
+ * the caller sends: this stops a session in an excluded folder from reading
+ * memory through the tools it is given, not a process that calls the HTTP API
+ * and leaves both out (see the limit described at CALLER_CWD_HEADER in mcp.js).
  */
-export function offPlaceGuard({ log = () => {}, now = Date.now } = {}) {
+export function offGuard({ log = () => {}, now = Date.now } = {}) {
   const lastLogged = new Map(); // route -> time of the last refusal logged (one line a minute per route)
   return function guard(req, res, next) {
     // A tool call says so with via 'mcp', or by carrying caller_cwd: the folder
@@ -612,16 +679,16 @@ export function offPlaceGuard({ log = () => {}, now = Date.now } = {}) {
     if (OFF_GUARD_HOOK_ROUTES.includes(req.path) && !tool) return next();
     const sessionId = [req.body?.session_id, req.query?.session_id].find(v => typeof v === 'string' && v);
     const byCwd = [req.body?.cwd, req.query?.cwd, callerCwd].some(v => typeof v === 'string' && keeper.cwdIsOff(v));
-    const bySession = keeper.sessionIsOff(sessionId);
+    const bySession = !OFF_GUARD_TARGET_ROUTES.includes(req.path) && keeper.sessionIsOff(sessionId);
     if (!byCwd && !bySession) return next();
     const t = now();
     if (t - (lastLogged.get(req.path) ?? -Infinity) >= 60_000) {
       lastLogged.set(req.path, t);
-      log('keeper', 'warn', `refused: ${req.method} ${req.path} from an excluded place`, {
+      log('keeper', 'warn', `refused: ${req.method} ${req.path} from an excluded folder or session`, {
         detail: `${byCwd ? 'a cwd rule with tier off matched' : 'session tier off'}${sessionId ? `, session ${String(sessionId).slice(0, 8)}` : ''}`
       });
     }
-    return res.status(403).json({ error: 'this place is excluded from Undertow (Keeper tier off): no memory is read or written for it' });
+    return res.status(403).json({ error: 'this folder or session is excluded from Undertow (Keeper tier off): no memory is read or written for it' });
   };
 }
 

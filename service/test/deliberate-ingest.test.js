@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { resetRosterCache } from '../agent-roster.js';
-import keeper, { ingestIntent, toolCall, offPlaceGuard } from '../daemons/keeper.js';
+import keeper, { ingestIntent, toolCall, offGuard } from '../daemons/keeper.js';
 import { createIngestRoute } from '../ingest-route.js';
 import { handleIngest as realHandleIngest } from '../daemons/gobble.js';
 
@@ -227,11 +227,11 @@ test('deliberate while Undertow is disabled is refused, and says so', async () =
 });
 
 test('tier off still cannot write on purpose: the guard refuses before the route', () => {
-  initKeeper({ cwdRules: [{ pattern: 'excluded-place', tier: 'off' }] });
+  initKeeper({ cwdRules: [{ pattern: 'excluded-folder', tier: 'off' }] });
   const sid = id('dl-off');
-  keeper.register(sid, '/places/excluded-place/project');
+  keeper.register(sid, '/work/excluded-folder/project');
   assert.equal(keeper.tierOf(sid), 'off');
-  const guard = offPlaceGuard();
+  const guard = offGuard();
   const through = (body) => {
     const out = { nexted: false, status: 200 };
     const res = { status(code) { out.status = code; return res; }, json() { return res; } };
@@ -239,18 +239,18 @@ test('tier off still cannot write on purpose: the guard refuses before the route
     return out;
   };
   assert.deepEqual(through(toolBody(sid)), { nexted: false, status: 403 }, 'an off session');
-  assert.deepEqual(through(toolBody(id('dl-off-other'), { cwd: '/places/excluded-place/x' })), { nexted: false, status: 403 }, 'an off folder, by cwd');
+  assert.deepEqual(through(toolBody(id('dl-off-other'), { cwd: '/work/excluded-folder/x' })), { nexted: false, status: 403 }, 'an off folder, by cwd');
   const { via, ...noVia } = toolBody(id('dl-off-other2'));
-  assert.deepEqual(through({ ...noVia, caller_cwd: '/places/excluded-place/x' }), { nexted: false, status: 403 }, 'an off folder, by caller_cwd');
-  // An ordinary place passes the guard.
+  assert.deepEqual(through({ ...noVia, caller_cwd: '/work/excluded-folder/x' }), { nexted: false, status: 403 }, 'an off folder, by caller_cwd');
+  // An ordinary folder passes the guard.
   assert.equal(through(toolBody(id('dl-on'))).nexted, true);
 });
 
 test('an off session\'s hook ingest is answered {} and dropped by the route, as before', async () => {
-  initKeeper({ cwdRules: [{ pattern: 'excluded-place', tier: 'off' }] });
+  initKeeper({ cwdRules: [{ pattern: 'excluded-folder', tier: 'off' }] });
   const sid = id('dl-off-hook');
-  keeper.register(sid, '/places/excluded-place/project');
-  const r = await send(hookBody(sid, { cwd: '/places/excluded-place/project' }));
+  keeper.register(sid, '/work/excluded-folder/project');
+  const r = await send(hookBody(sid, { cwd: '/work/excluded-folder/project' }));
   assert.deepEqual(r.answers, [{}]);
   assert.equal(r.handled.length, 0);
   assert.equal(r.logs[0].message, `gated: off session ${sid.slice(0, 8)} — ingest dropped`);
@@ -385,7 +385,7 @@ test('involuntary from a candidate session: answered {}, gated, not handled', as
 });
 
 test('involuntary from a session a roster could not answer for: answered {}, counted, not handled', async () => {
-  initKeeper({ agentRosters: [ROSTER_URL] });
+  initKeeper({ agentRosters: [ROSTER_URL], agentRosterUnreachable: 'hold' });
   const sid = id('iv-roster');
   keeper.setTier(sid, 'conscious');
   const before = keeper.snapshot().unknownIngestsDropped;

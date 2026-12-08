@@ -36,7 +36,7 @@ export function createIngestRoute({ handleIngest, isEnabled, sessionProject, run
       res.json({ status: 'accepted' });
       // A deliberate write is not involuntary activity: no tool-volume credit,
       // no hook note, no ledger entry, and no tier, habituation or agent gate.
-      // The off tier was refused before this route (offPlaceGuard).
+      // The off tier was refused before this route (offGuard).
       log('keeper', 'info', `deliberate ingest accepted: session ${intent.sessionId.slice(0, 8)}, tool ${String(req.body.tool_name || req.body.toolName || '').slice(0, 60)}`);
       // Project tag: the project the session is already known to work in,
       // otherwise the folder the caller reported. Read without creating
