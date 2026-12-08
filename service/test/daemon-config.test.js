@@ -150,6 +150,17 @@ test('the shipped defaults file parses, holds no dead keys, and a test run has n
   assert.deepEqual(c.daemons.wonder, shipped.daemons.wonder);
 });
 
+test('the shipped defaults name the keys the code reads: pruning off under its current key, and no retired key', () => {
+  const shipped = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, 'utf8'));
+  const { spider, prowler } = shipped.daemons;
+  assert.equal('pruneEnabled' in spider, false, 'the retired switch is not shipped (Spider warns when it is set)');
+  assert.equal(spider.pruneUnusedNeurons, false, 'pruning ships switched off');
+  assert.deepEqual([spider.pruneThreshold, spider.pruneMinAge, spider.pruneMinSurfaced, spider.pruneMinDismissed], [5, 30, 5, 3]);
+  assert.equal(spider.runLockStaleMinutes, 360);
+  assert.equal('swarmLexicon' in prowler, false);
+  assert.deepEqual(prowler.privateTerms, []);
+});
+
 test('the shipped defaults, as merged, leave agent sessions off and count every roster entry whatever its kind', async () => {
   const c = await loadConfig({ defaultPath: DEFAULT_CONFIG_PATH, localPath: null });
   const k = c.daemons.keeper;
