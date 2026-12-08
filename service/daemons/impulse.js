@@ -213,7 +213,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
                  WHEN 'T2_working' THEN 0.02
                  ELSE 0.05
                END) * (1.0 / (1.0 + coalesce(n.bridge_score, 0))) AS lambda,
-               duration.between(n.last_surfaced, datetime()).days AS daysSince
+               duration.inDays(n.last_surfaced, datetime()).days AS daysSince
           WITH n, vectorScore,
                n.base_score * exp(-lambda * daysSince) AS liveDecay
           WHERE liveDecay > 10
@@ -235,7 +235,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
                WHEN 'T2_working' THEN 0.02
                ELSE 0.05
              END AS lambda,
-             duration.between(n.last_surfaced, datetime()).days AS daysSince
+             duration.inDays(n.last_surfaced, datetime()).days AS daysSince
         WITH n, hits,
              n.base_score * exp(-lambda * daysSince) AS liveDecay
         WHERE liveDecay > 10
@@ -261,7 +261,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
                  WHEN 'T2_working' THEN 0.02
                  ELSE 0.05
                END AS lambda,
-               duration.between(related.last_surfaced, datetime()).days AS daysSince
+               duration.inDays(related.last_surfaced, datetime()).days AS daysSince
           WITH related, pathWeight,
                related.base_score * exp(-lambda * daysSince) AS liveDecay
           WHERE liveDecay > 10
@@ -283,7 +283,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
                WHEN 'T2_working' THEN 0.02
                ELSE 0.05
              END AS lambda,
-             duration.between(n.last_surfaced, datetime()).days AS daysSince
+             duration.inDays(n.last_surfaced, datetime()).days AS daysSince
         WITH n, n.base_score * exp(-lambda * daysSince) AS liveDecay
         WHERE liveDecay > 15
         RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
@@ -333,7 +333,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
       WHERE ${livePredicate('seed')} AND ${livePredicate('related')} AND e.weight > 0.3 AND NOT related.name IN $seeds
       WITH DISTINCT related, max(e.weight) AS w,
            CASE related.tier WHEN 'T1_index' THEN 0.005 WHEN 'T2_working' THEN 0.02 ELSE 0.05 END AS lambda,
-           duration.between(related.last_surfaced, datetime()).days AS daysSince
+           duration.inDays(related.last_surfaced, datetime()).days AS daysSince
       WITH related, w, related.base_score * exp(-lambda * daysSince) AS liveDecay
       WHERE liveDecay > 10
       RETURN related.name AS name, related.flash_summary AS flash, related.node_type AS type,
