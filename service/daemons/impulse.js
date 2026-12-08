@@ -24,8 +24,13 @@ function mapCwdToProject(cwd) {
 // folder above it or a folder below it: work started in a subfolder and
 // continued in its parent (or the reverse) is one project. Keys are compared
 // with either separator and no trailing separator, and one must end where a
-// path segment of the other ends, so /work/app is not inside /work/app2.
+// path segment of the other ends, so /srv/work/app is not inside /srv/work/app2.
+// The folder above must itself be at least PROJECT_MIN_DEPTH segments deep: a
+// drive or share root, /home or a home directory is above many projects, not
+// one of them, so a shallower key matches only itself.
 // Untagged and 'general' neurons belong to every project.
+const PROJECT_MIN_DEPTH = 3; // c:/work/app, /home/name/app
+
 function isNeuronInProject(neuron, projectTag) {
   if (!projectTag) return true;
   const neuronProject = neuron.project || 'general';
@@ -33,8 +38,9 @@ function isNeuronInProject(neuron, projectTag) {
   if (neuronProject === 'general') return true;
   const a = projectPath(neuronProject);
   const b = projectPath(projectTag);
-  if (!a || !b) return false; // a bare root is above everything: not a project
-  return a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+  if (a === b) return true;
+  const [above, below] = a.length < b.length ? [a, b] : [b, a];
+  return above.split('/').filter(Boolean).length >= PROJECT_MIN_DEPTH && below.startsWith(above + '/');
 }
 
 function projectPath(key) {
@@ -140,6 +146,8 @@ function markSurfaced({ runCypher, names, ns, log }) {
 // Re-flash window default (config: impulse.reflashWindowHours), the same 6h as
 // Keeper's habituationHours.
 const DEFAULT_REFLASH_WINDOW_HOURS = 6;
+// The most candidates one synthesized flash is recorded as drawn from.
+const MAX_FLASH_SOURCES = 3;
 // pendingFlashes is also read by Dreamer, in two ways:
 //  - the held-insight echo check reads what was injected in the 10 minutes
 //    before a Stop, judged or not, so every entry is kept at least that long;
@@ -265,7 +273,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
         WHERE liveDecay > 10
         RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
                toFloat(hits) / $keywordCount * (liveDecay / 100.0) AS score,
-               'keyword' AS daemon
+               'keyword' AS daemon, n.project AS project
         ORDER BY score DESC LIMIT 5
       `, { keywords, keywordCount: neo4j.int(keywords.length), ns }).catch(e => { log('query', 'error', 'keyword search failed', { detail: e.message }); return []; }),
 
@@ -292,7 +300,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
           RETURN related.name AS name, related.flash_summary AS flash,
                  related.node_type AS type,
                  pathWeight * (liveDecay / 100.0) AS score,
-                 'graph' AS daemon
+                 'graph' AS daemon, related.project AS project
           ORDER BY score DESC LIMIT 5
         `, { topics: session.activeTopics.slice(0, 5), ns }).catch(() => [])
       : Promise.resolve([]),
@@ -312,7 +320,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
         WHERE liveDecay > 15
         RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
                liveDecay / 100.0 AS score, 'temporal' AS daemon,
-               toString(n.event_date) AS event_date
+               n.project AS project, toString(n.event_date) AS event_date
         ORDER BY n.last_surfaced DESC LIMIT 3
       `, { ns }).catch(() => []),
 
@@ -327,7 +335,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
           WITH n, count(DISTINCT keyword) AS hits
           WHERE hits >= 1
           RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
-                 0.5 AS score, 'contradiction' AS daemon
+                 0.5 AS score, 'contradiction' AS daemon, n.project AS project
           ORDER BY hits DESC LIMIT 3
         `, { keywords, ns }).catch(() => [])
       : Promise.resolve([])
@@ -479,31 +487,46 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
   // pendingFlashes is the record of what was injected; a compaction
   // (handleRehydrate) sets reflashResetAt so earlier injections stop counting.
   // An explicit undertow_query MCP call (via 'mcp') is answered in full.
+  //
+  // "both" mode shows a neuron in two ways: as a raw line in the block, or as
+  // the source of a synthesized flash. One shown only as a raw line (the entry
+  // lists it in rawNeurons) is not written as a raw line again, but stays a
+  // candidate for a flash: taking it from the model's candidates as well would
+  // leave a small graph with nothing to synthesize from after two turns. One a
+  // flash was drawn from is suppressed for both. The other modes show a neuron
+  // one way only, so there every shown neuron is suppressed.
+  // Suppression comes before any display slice, so a suppressed neuron never
+  // takes one of the slots.
   const reflashMs = (impulseConfig.reflashWindowHours ?? DEFAULT_REFLASH_WINDOW_HOURS) * 3600_000;
   pruneInjections(session, reflashMs);
+  const shownNames = new Set();
+  const shownUids = new Set();
+  const rawNames = new Set();
+  const rawUids = new Set();
   if (req_body.via !== 'mcp' && reflashMs > 0) {
     const since = Date.now() - reflashMs;
     const resetAt = session.reflashResetAt || 0;
-    const shownNames = new Set();
-    const shownUids = new Set();
     for (const f of session.pendingFlashes) {
       if (f.turn < since || f.turn <= resetAt) continue;
-      // flashNeurons names the neurons that were shown, in every flash mode.
-      // An entry without it (a flash whose candidates the model did not name)
-      // has only sourceNeurons, every candidate, which is not proof any one was
-      // shown: under-suppressing is the safe failure.
-      for (const n of f.flashNeurons || []) shownNames.add(n);
-      for (const u of f.flashUids || []) shownUids.add(u);
-    }
-    const kept = unique.filter(r => !(r.uid && shownUids.has(r.uid)) && !shownNames.has(r.name));
-    if (kept.length < unique.length) {
-      const hours = reflashMs / 3600_000;
-      log('query', 'info', `reflash suppressed: ${unique.length - kept.length} candidate(s) already shown to session ${String(session_id || 'default').slice(0, 8)} within ${hours}h`, {
-        detail: unique.filter(r => !kept.includes(r)).map(r => r.name).join(' | ')
-      });
-      unique = kept;
+      // flashNeurons names the neurons that were shown, in every flash mode. A
+      // flash whose candidates the model did not name has none: it is not proof
+      // any one neuron was shown, and under-suppressing is the safe failure.
+      for (const n of f.flashNeurons || []) ((f.rawNeurons || []).includes(n) ? rawNames : shownNames).add(n);
+      for (const u of f.flashUids || []) ((f.rawUids || []).includes(u) ? rawUids : shownUids).add(u);
     }
   }
+  const drawnOn = (r) => (r.uid && shownUids.has(r.uid)) || shownNames.has(r.name);
+  const shownRaw = (r) => (r.uid && rawUids.has(r.uid)) || rawNames.has(r.name);
+  const kept = unique.filter(r => !drawnOn(r) && (flashMode === 'both' || !shownRaw(r)));
+  if (kept.length < unique.length) {
+    const hours = reflashMs / 3600_000;
+    log('query', 'info', `reflash suppressed: ${unique.length - kept.length} candidate(s) already shown to session ${String(session_id || 'default').slice(0, 8)} within ${hours}h`, {
+      detail: unique.filter(r => !kept.includes(r)).map(r => r.name).join(' | ')
+    });
+    unique = kept;
+  }
+  // "both" mode: the candidates written into the block as raw lines.
+  const rawShown = flashMode === 'both' ? unique.filter(r => !shownRaw(r)).slice(0, 8) : [];
 
   // Track retrieval diversity for health monitoring
   session.retrievalCounts = session.retrievalCounts || {};
@@ -659,8 +682,13 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
   let parsed;
   try {
     const jsonMatch = responseText.match(/\{[\s\S]*\}/);
-    parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { flashes: [], topics_detected: [] };
+    parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
   } catch {
+    parsed = null;
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    // Prose around broken JSON, or a reply cut short: nothing can be read from it.
+    log('query', 'warn', `model reply (${responseText.length} chars) was not readable JSON: no flashes this turn`);
     parsed = { flashes: [], topics_detected: [] };
   }
   if (!Array.isArray(parsed.flashes)) {
@@ -676,45 +704,51 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
   // A flash is free text, so the model is asked which numbered candidates each
   // flash draws on ("from"). A flash that comes back as a bare string, or with no
   // usable number, is still injected: its candidates are just not known.
+  // At most MAX_FLASH_SOURCES candidates per flash are taken (the first ones): a
+  // reply that lists every candidate would mark them all as shown, suppress them
+  // all for the window and hand them all to Dreamer as update targets.
+  let trimmed = 0;
   const flashes = parsed.flashes.map(f => {
     if (typeof f === 'string') return { text: f, from: [] };
     if (!f || typeof f.text !== 'string') return null;
-    const numbers = (Array.isArray(f.from) ? f.from : [])
+    const numbers = [...new Set((Array.isArray(f.from) ? f.from : [])
       .map(n => (typeof n === 'string' && /^\d+$/.test(n.trim()) ? Number(n) : n))
-      .filter(n => Number.isInteger(n) && n >= 1 && n <= unique.length);
-    return { text: f.text, from: [...new Set(numbers)].map(n => unique[n - 1]) };
+      .filter(n => Number.isInteger(n) && n >= 1 && n <= unique.length))];
+    if (numbers.length > MAX_FLASH_SOURCES) trimmed++;
+    return { text: f.text, from: numbers.slice(0, MAX_FLASH_SOURCES).map(n => unique[n - 1]) };
   }).filter(f => f && f.text.trim());
   const flashTexts = flashes.map(f => f.text);
+  if (flashes.length < parsed.flashes.length) {
+    log('query', 'warn', `${parsed.flashes.length - flashes.length} of ${parsed.flashes.length} flash item(s) in the model reply had no text: dropped`);
+  }
+  if (trimmed) {
+    log('query', 'warn', `${trimmed} flash(es) named more than ${MAX_FLASH_SOURCES} candidates: the first ${MAX_FLASH_SOURCES} kept`);
+  }
 
   // What was shown, one row per neuron, as raw and curated record it: flashes[i]
   // is the line flashNeurons[i] was shown in. A flash drawn from two candidates
-  // is two rows with the same text. "both" mode also writes the first 8
-  // candidates into the block as they are: each is a row with its own line,
-  // unless a flash already covers it.
+  // is two rows with the same text. "both" mode also writes raw candidates into
+  // the block as they are: each is a row with its own line, unless a flash
+  // already covers it.
   const rows = flashes.flatMap(f => f.from.map(r => ({ text: f.text, r })));
-  if (flashMode === 'both') {
-    const covered = new Set(rows.map(row => row.r));
-    for (const r of unique.slice(0, 8)) if (!covered.has(r)) rows.push({ text: r.flash, r });
-  }
+  const covered = new Set(rows.map(row => row.r));
+  const rawOnly = rawShown.filter(r => !covered.has(r));
+  for (const r of rawOnly) rows.push({ text: r.flash, r });
   const shown = [...new Set(rows.map(row => row.r))];
   const unmapped = flashes.filter(f => f.from.length === 0).map(f => f.text);
 
   // Record the injection, for pursuit detection (with domain + daemon attribution)
   // and re-flash suppression. sourceNeurons is every candidate the model was given
   // (explicit feedback can name any of them); with no flash, just the neurons shown.
-  const attribution = (list) => ({
-    neuronDomains: list.reduce((acc, r) => { acc[r.name] = r.inProject !== false; return acc; }, {}),
-    neuronDaemons: list.reduce((acc, r) => { acc[r.name] = r.daemon || 'impulse'; return acc; }, {})
-  });
   const turn = Date.now();
   if (unmapped.length) {
-    // No per-flash record: the entry has no flashNeurons, so a verdict on one of
-    // these flashes goes to the candidates as a whole, as it did before flashes
-    // named their candidates. Neurons with a row of their own are left out, so
-    // none is judged twice. Nothing is counted as surfaced or suppressed for it.
-    const rest = unique.filter(r => !shown.includes(r));
-    log('query', 'warn', `${unmapped.length} flash(es) did not name their candidates: judged against every candidate, none counted as surfaced`, { detail: responseText.substring(0, 400) });
-    session.pendingFlashes.push({ turn, flashes: unmapped, sourceNeurons: rest.map(r => r.name), ...attribution(rest) });
+    // Which neurons such a flash was written from is not known, so no neuron is
+    // credited or blamed for it by guesswork: the entry names no neuron at all.
+    // It is still recorded, so the flash is judged and closed at Stop like any
+    // other, and the verdict lands on nobody. Nothing is counted as surfaced or
+    // suppressed for it.
+    log('query', 'warn', `${unmapped.length} flash(es) did not name their candidates: no neuron is judged or counted as surfaced for them`);
+    session.pendingFlashes.push({ turn, flashes: unmapped, sourceNeurons: [], neuronDomains: {}, neuronDaemons: {} });
   }
   if (rows.length) {
     const tracked = flashes.length ? unique : shown;
@@ -723,8 +757,11 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
       flashes: rows.map(row => row.text),
       flashNeurons: rows.map(row => row.r.name), // flashes[i] is the line flashNeurons[i] was shown in
       flashUids: shown.map(r => r.uid).filter(Boolean),
+      // "both" mode: the ones shown only as a raw line (see re-flash suppression)
+      ...(flashMode === 'both' ? { rawNeurons: rawOnly.map(r => r.name), rawUids: rawOnly.map(r => r.uid).filter(Boolean) } : {}),
       sourceNeurons: tracked.map(r => r.name),
-      ...attribution(tracked)
+      neuronDomains: tracked.reduce((acc, r) => { acc[r.name] = r.inProject !== false; return acc; }, {}),
+      neuronDaemons: tracked.reduce((acc, r) => { acc[r.name] = r.daemon || 'impulse'; return acc; }, {})
     });
     markSurfaced({ runCypher, names: shown.map(r => r.name), ns, log });
   }
@@ -741,13 +778,9 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
     session_id: session_id || 'default'
   });
 
-  // Build the flash block based on mode — include neuron names as handles for graph exploration
-  const rawNeurons = unique.slice(0, 8).map(r =>
-    `  [${r.type}] ${r.name}: ${r.flash} (${r.daemon})`
-  ).join('\n');
-  const neuronHandles = `Neuron handles: ${unique.slice(0, 8).map(r => `"${r.name}"${r.uid ? ` [${r.uid.substring(0, 8)}]` : ''}`).join(', ')}`;
-
-  if (flashCount > 0 || unique.length > 0) {
+  // Build the flash block based on mode — include neuron names as handles for graph exploration.
+  // With no flash and no raw line there is nothing to inject, not even a header.
+  if (flashCount > 0 || rawShown.length > 0) {
     let flashBlock = `[UNDERTOW-FLASH] (${flashCount} flashes from ${unique.length} candidates, ${elapsed}ms)`;
 
     // Haiku's interpreted flashes (haiku or both mode)
@@ -756,9 +789,9 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
     }
 
     // Raw neuron data for Opus (both mode only) — includes handles for graph exploration
-    if (flashMode === 'both' && unique.length > 0) {
-      flashBlock += `\nRaw neurons:\n${rawNeurons}`;
-      flashBlock += `\n${neuronHandles}`;
+    if (rawShown.length > 0) {
+      flashBlock += `\nRaw neurons:\n${rawShown.map(r => `  [${r.type}] ${r.name}: ${r.flash} (${r.daemon})`).join('\n')}`;
+      flashBlock += `\nNeuron handles: ${rawShown.map(r => `"${r.name}"${r.uid ? ` [${r.uid.substring(0, 8)}]` : ''}`).join(', ')}`;
     }
 
     log('query', 'info', 'flashes injected', {

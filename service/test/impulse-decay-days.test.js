@@ -43,3 +43,14 @@ test('every decay-scored retrieval query measures age in total days', async () =
     assert.doesNotMatch(q, /duration\.between\(/, 'no query takes the days component of a calendar duration');
   }
 });
+
+test('every search that scores a neuron returns its project, so project scoring sees it', async () => {
+  // A prompt with more than two keywords, so the contradiction search runs too.
+  const sent = [...await queriesSent({ withEmbedding: true }), ...await queriesSent({ withEmbedding: false })];
+  const byDaemon = new Map(sent.map(q => [q.match(/'([a-z-]+)' AS daemon/)?.[1], q]).filter(([name]) => name));
+  assert.deepEqual([...byDaemon.keys()].sort(), ['contradiction', 'graph', 'graph-query', 'keyword', 'temporal', 'vector']);
+  for (const [daemon, q] of byDaemon) {
+    const alias = /MATCH \(seed:Neuron|MATCH \(start:Neuron/.test(q) ? 'related' : 'n';
+    assert.ok(q.slice(q.lastIndexOf('RETURN')).includes(`${alias}.project AS project`), `${daemon} returns the project of the neuron it returns`);
+  }
+});

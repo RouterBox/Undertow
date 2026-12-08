@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { handleQuery } from '../daemons/impulse.js';
+import { handleSummarize } from '../daemons/dreamer.js';
 
 const SURFACED_RE = /times_surfaced = coalesce\(n\.times_surfaced, 0\) \+ 1/;
 
@@ -132,17 +133,19 @@ for (const [what, flash] of [
   ['a "from" that is not a list', { text: '~ something', from: 'the second one' }],
   ['a "from" with no usable number', { text: '~ something', from: [0, 7, 'x'] }]
 ]) {
-  test(`haiku: a flash with ${what} is still injected, judged against every candidate, and counts nothing`, async () => {
+  test(`haiku: a flash with ${what} is still injected, names no neuron, and counts nothing`, async () => {
     const h = harness({ candidates: ['A', 'B'], flashMode: 'haiku', haikuText: reply([flash]) });
     const out = await handleQuery(h.deps);
     assert.ok(out.responseJson.hookSpecificOutput.additionalContext.includes('~ something'), 'the flash is still injected');
     assert.equal(h.session.pendingFlashes.length, 1);
     const entry = h.session.pendingFlashes[0];
     assert.deepEqual(entry.flashes, ['~ something']);
-    assert.ok(!('flashNeurons' in entry), 'no per-flash record: a verdict goes to the candidates as a whole');
-    assert.deepEqual(entry.sourceNeurons, ['A', 'B']);
+    assert.ok(!('flashNeurons' in entry));
+    assert.deepEqual(entry.sourceNeurons, [], 'its candidates are not known, so a verdict on it lands on no neuron');
     assert.equal(h.surfaced().length, 0, 'unknown sources are not counted');
-    assert.ok(h.logs.some(l => l[1] === 'warn' && /did not name their candidates/.test(l[2])));
+    const line = h.logs.find(l => l[1] === 'warn' && /did not name their candidates/.test(l[2]));
+    assert.ok(line);
+    assert.equal(line[3], undefined, 'a count only: no reply content in the log line');
   });
 }
 
@@ -156,7 +159,7 @@ test('haiku: one flash with its candidates and one without are recorded apart', 
   assert.equal(h.session.pendingFlashes.length, 2);
   assert.deepEqual(loose.flashes, ['~ unattributed']);
   assert.ok(!('flashNeurons' in loose));
-  assert.deepEqual(loose.sourceNeurons, ['A', 'C'], 'B has its own flash, so it is not judged a second time here');
+  assert.deepEqual(loose.sourceNeurons, []);
   assert.deepEqual(exact.flashes, ['~ about B']);
   assert.deepEqual(exact.flashNeurons, ['B']);
   assert.deepEqual(exact.sourceNeurons, ['A', 'B', 'C']);
@@ -243,4 +246,155 @@ test('both: with no Haiku flash the raw neurons written into the block are still
   assert.deepEqual(entry.flashNeurons, names.slice(0, 8));
   assert.deepEqual(entry.flashes, names.slice(0, 8).map(n => `flash ${n}`), 'each raw neuron with its own line, as raw mode records it');
   assert.deepEqual(entry.sourceNeurons, names.slice(0, 8), 'a neuron that was not shown cannot take feedback');
+});
+
+// --- A flash that did not name its candidates is judged, and lands on no neuron ---
+
+// One Stop on the session: the summarizer returns `status` for each flash text.
+async function stop(session, verdicts) {
+  const writes = [];
+  await handleSummarize({
+    req_body: { session_id: 's1' },
+    session,
+    runCypher: async (q, p) => { writes.push({ q, p }); return []; },
+    callAnthropic: async () => ({
+      model: 'stub',
+      response: { content: [{ text: JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: verdicts }) }] }
+    }),
+    embedNeuron: async () => {}, randomUUID: () => 'u',
+    isDaemonEnabled: () => false, getDaemonConfig: () => ({}),
+    wonder: {}, spider: {}, janitor: {}, prowler: {},
+    log: () => {}
+  });
+  return writes.filter(w => /times_pursued|times_dismissed|base_score/.test(w.q));
+}
+
+for (const [flashMode, count] of [['haiku', 12], ['both', 12], ['both', 5]]) {
+  test(`${flashMode}, ${count} candidates: a flash that did not name its candidates, judged pursued, changes no neuron and is closed`, async () => {
+    const names = Array.from({ length: count }, (_, i) => `N${i + 1}`);
+    const h = harness({ candidates: names, flashMode, haikuText: reply(['~ unattributed']) });
+    await handleQuery(h.deps);
+    const loose = h.session.pendingFlashes.find(e => e.flashes.includes('~ unattributed'));
+    assert.deepEqual(loose.sourceNeurons, [], 'the entry names no neuron');
+    assert.ok(!('flashNeurons' in loose));
+
+    const judged = await stop(h.session, [{ flash_text: '~ unattributed', status: 'pursued' }]);
+    assert.deepEqual(judged, [], 'no neuron is pursued, dismissed or re-scored');
+    assert.ok(h.session.pendingFlashes.every(e => e.judged), 'every entry of the turn is closed at Stop');
+  });
+}
+
+test('the same Stop does reach the neurons of a flash that named its candidates', async () => {
+  const h = harness({ candidates: ['A', 'B', 'C'], flashMode: 'haiku', haikuText: reply([{ text: '~ about B', from: [2] }]) });
+  await handleQuery(h.deps);
+  const judged = await stop(h.session, [{ flash_text: '~ about B', status: 'pursued' }]);
+  assert.ok(judged.length > 0);
+  assert.deepEqual([...new Set(judged.map(w => w.p.name).filter(Boolean))], ['B'], 'only B: A and C were candidates, not shown');
+});
+
+// --- Cap on the candidates one flash is recorded as drawn from ---
+
+test('haiku: a flash that lists every candidate is recorded as drawn from the first 3 only', async () => {
+  const names = Array.from({ length: 10 }, (_, i) => `N${i + 1}`);
+  const h = harness({ candidates: names, flashMode: 'haiku', haikuText: reply([
+    { text: '~ everything', from: [4, 4, 1, 2, 3, 5, 6, 7, 8, 9, 10] },
+    { text: '~ three is fine', from: [8, 9, 10] }
+  ]) });
+  await handleQuery(h.deps);
+  const entry = h.session.pendingFlashes[0];
+  assert.deepEqual(entry.flashNeurons, ['N4', 'N1', 'N2', 'N8', 'N9', 'N10']);
+  assert.deepEqual(h.surfaced()[0].p.names, ['N4', 'N1', 'N2', 'N8', 'N9', 'N10']);
+  const trims = h.logs.filter(l => /named more than 3 candidates/.test(l[2]));
+  assert.equal(trims.length, 1);
+  assert.match(trims[0][2], /^1 flash\(es\)/);
+});
+
+// --- Nothing to say: nothing injected ---
+
+test('haiku: candidates but no flash injects nothing, not an empty header', async () => {
+  const h = harness({ candidates: ['A', 'B'], flashMode: 'haiku', haikuText: reply([]) });
+  const out = await handleQuery(h.deps);
+  assert.deepEqual(out.responseJson, {});
+  assert.equal(h.session.pendingFlashes.length, 0);
+});
+
+// --- Replies that cannot be read are counted in the log, without their content ---
+
+test('haiku: flash items without text are counted in the log', async () => {
+  const h = harness({ candidates: ['A', 'B'], flashMode: 'haiku', haikuText: reply([{ flash: '~ wrong key', from: [1] }, null, { text: '~ about B', from: [2] }]) });
+  await handleQuery(h.deps);
+  const line = h.logs.find(l => /had no text: dropped/.test(l[2]));
+  assert.ok(line);
+  assert.equal(line[2], '2 of 3 flash item(s) in the model reply had no text: dropped');
+  assert.equal(line[3], undefined, 'a count only: no reply content in the log line');
+});
+
+for (const [what, text] of [
+  ['cut short', '{"flashes": [{"text": "~ about A", "from": [1'],
+  ['followed by prose with a brace', '{"flashes": []} Note: {none of these} applied.'],
+  ['prose only', 'None of the candidates are relevant here.']
+]) {
+  test(`haiku: a reply ${what} is logged as unreadable and injects nothing`, async () => {
+    const h = harness({ candidates: ['A', 'B'], flashMode: 'haiku', haikuText: text });
+    const out = await handleQuery(h.deps);
+    assert.deepEqual(out.responseJson, {});
+    const line = h.logs.find(l => /was not readable JSON/.test(l[2]));
+    assert.ok(line, 'logged');
+    assert.equal(line[2], `model reply (${text.length} chars) was not readable JSON: no flashes this turn`);
+    assert.equal(line[3], undefined);
+  });
+}
+
+// --- both mode: a raw line is not repeated, but its neuron stays a candidate ---
+
+test('both: on a 12-neuron graph the raw lines run out, the model still gets every candidate', async () => {
+  const names = Array.from({ length: 12 }, (_, i) => `N${i + 1}`);
+  const session = { activeTopics: [], pendingFlashes: [] };
+  const turn = async (flashes) => {
+    session.promptTimestamps = []; // short prompts in quick succession would read as flow state
+    const h = harness({ session, candidates: names, flashMode: 'both' });
+    let userPrompt = null;
+    h.deps.callAnthropic = async (model, system, user) => { userPrompt = user; return { response: { content: [{ text: reply(flashes) }] } }; };
+    const out = await handleQuery(h.deps);
+    const block = out.responseJson.hookSpecificOutput?.additionalContext || '';
+    return {
+      block,
+      offered: names.filter(n => new RegExp(`^\\d+\\. \\[fact\\] ${n}:`, 'm').test(userPrompt || '')),
+      raw: names.filter(n => block.includes(`  [fact] ${n}: `)),
+      handles: names.filter(n => new RegExp(`Neuron handles: .*"${n}"`).test(block))
+    };
+  };
+
+  const one = await turn([]);
+  assert.deepEqual(one.offered, names);
+  assert.deepEqual(one.raw, names.slice(0, 8));
+  assert.deepEqual(one.handles, one.raw);
+  assert.deepEqual(session.pendingFlashes[0].rawNeurons, names.slice(0, 8));
+
+  const two = await turn([]);
+  assert.deepEqual(two.offered, names, 'a neuron shown only as a raw line is still a candidate for a flash');
+  assert.deepEqual(two.raw, names.slice(8), 'the raw lines not shown yet take the slots');
+
+  // Every raw line has been shown; a flash can still be written, here from N2.
+  const three = await turn([{ text: '~ about N2', from: [2] }]);
+  assert.deepEqual(three.offered, names);
+  assert.deepEqual(three.raw, []);
+  assert.ok(three.block.includes('~ about N2'));
+  assert.ok(!three.block.includes('Raw neurons:') && !three.block.includes('Neuron handles:'));
+  assert.deepEqual(session.pendingFlashes.at(-1).flashNeurons, ['N2']);
+  assert.deepEqual(session.pendingFlashes.at(-1).rawNeurons, []);
+
+  // N2 was the source of a flash: gone from the candidates as well.
+  const four = await turn([]);
+  assert.deepEqual(four.offered, names.filter(n => n !== 'N2'));
+  assert.equal(four.block, '', 'no flash and no raw line left: nothing injected');
+});
+
+test('raw: suppressed neurons do not take display slots', async () => {
+  const names = Array.from({ length: 12 }, (_, i) => `N${i + 1}`);
+  const session = { activeTopics: [], pendingFlashes: [] };
+  await handleQuery(harness({ session, candidates: names, flashMode: 'raw' }).deps);
+  const out = await handleQuery(harness({ session, candidates: names, flashMode: 'raw' }).deps);
+  const block = out.responseJson.hookSpecificOutput.additionalContext;
+  assert.deepEqual(names.filter(n => block.includes(`] ${n}: `)), names.slice(8), 'the four not shown yet fill the block');
 });
