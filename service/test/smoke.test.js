@@ -78,3 +78,33 @@ test('isNeuronInProject: untagged neurons default to general (always pass)', () 
   assert.strictEqual(isNeuronInProject({}, 'inventory'), true);
   assert.strictEqual(isNeuronInProject({ project: undefined }, 'inventory'), true);
 });
+
+test('isNeuronInProject: a folder above or below the session folder is the same project', () => {
+  assert.strictEqual(isNeuronInProject({ project: '/work/app/service' }, '/work/app'), true, 'made in a subfolder, recalled in the parent');
+  assert.strictEqual(isNeuronInProject({ project: '/work/app' }, '/work/app/service/test'), true, 'made in the parent, recalled in a subfolder');
+  assert.strictEqual(isNeuronInProject({ project: '/work/app/' }, '/work/app'), true, 'a trailing separator does not matter');
+});
+
+test('isNeuronInProject: sibling folders are different projects', () => {
+  assert.strictEqual(isNeuronInProject({ project: '/work/app/service' }, '/work/app/docs'), false);
+  assert.strictEqual(isNeuronInProject({ project: '/work/app' }, '/work/site'), false);
+});
+
+test('isNeuronInProject: a shared prefix that does not end on a path boundary is no match', () => {
+  assert.strictEqual(isNeuronInProject({ project: '/work/app2' }, '/work/app'), false);
+  assert.strictEqual(isNeuronInProject({ project: '/work/app' }, '/work/app2/service'), false);
+  assert.strictEqual(isNeuronInProject({ project: 'inventory-tools' }, 'inventory'), false);
+});
+
+test('isNeuronInProject: Windows separators, in either key', () => {
+  assert.strictEqual(isNeuronInProject({ project: 'd:\\work\\app\\service' }, 'd:\\work\\app'), true);
+  assert.strictEqual(isNeuronInProject({ project: 'd:\\work\\app' }, 'd:/work/app/service'), true, 'mixed separators');
+  assert.strictEqual(isNeuronInProject({ project: 'd:\\work\\app2' }, 'd:\\work\\app'), false);
+  assert.strictEqual(isNeuronInProject({ project: 'd:\\work\\app\\' }, 'd:\\work\\app'), true);
+});
+
+test('isNeuronInProject: a bare root is not a project that contains everything', () => {
+  assert.strictEqual(isNeuronInProject({ project: '/work/app' }, '/'), false);
+  assert.strictEqual(isNeuronInProject({ project: '/' }, '/work/app'), false);
+  assert.strictEqual(isNeuronInProject({ project: '/' }, '/'), true);
+});

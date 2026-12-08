@@ -20,12 +20,25 @@ function mapCwdToProject(cwd) {
   return cwd.toLowerCase().trim() || null;
 }
 
+// A neuron belongs to the session's project when its key is the same folder, a
+// folder above it or a folder below it: work started in a subfolder and
+// continued in its parent (or the reverse) is one project. Keys are compared
+// with either separator and no trailing separator, and one must end where a
+// path segment of the other ends, so /work/app is not inside /work/app2.
+// Untagged and 'general' neurons belong to every project.
 function isNeuronInProject(neuron, projectTag) {
   if (!projectTag) return true;
   const neuronProject = neuron.project || 'general';
   if (neuronProject === projectTag) return true;
   if (neuronProject === 'general') return true;
-  return false;
+  const a = projectPath(neuronProject);
+  const b = projectPath(projectTag);
+  if (!a || !b) return false; // a bare root is above everything: not a project
+  return a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+}
+
+function projectPath(key) {
+  return String(key).toLowerCase().trim().replace(/\\/g, '/').replace(/\/+$/, '');
 }
 
 // --- System Prompt ---
