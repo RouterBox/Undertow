@@ -133,9 +133,11 @@ test('mergeConfig tolerates missing or malformed sections', () => {
   assert.deepEqual(mergeConfig({ daemons: { a: { x: 1 } } }, { daemons: { a: null, b: { y: 2 } } }).daemons, { a: { x: 1 }, b: { y: 2 } });
 });
 
-test('the shipped defaults file parses, and a test run has no local file', async () => {
+test('the shipped defaults file parses, holds no dead keys, and a test run has no local file', async () => {
   const shipped = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, 'utf8'));
   assert.equal(LOCAL_CONFIG_PATH, process.env.UNDERTOW_DAEMON_CONFIG || null, 'a test run never reads an install\'s own settings');
+  // wonder.model was never read by any code: the model comes from UNDERTOW_SUMMARIZE_MODEL.
+  assert.equal('model' in shipped.daemons.wonder, false);
   // Gobble's skip list ships empty.
   assert.deepEqual(shipped.daemons.gobble.skipCommandPatterns, []);
   // Agent sessions are off as shipped.
