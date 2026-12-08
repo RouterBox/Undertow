@@ -75,6 +75,28 @@ test('the same topics on a later Stop are not researched again', async () => {
   assert.equal(fetchCalls.length, 2);
 });
 
+test('two overlapping calls for one session do not research a topic twice', async () => {
+  const h = harness();
+  const session = {};
+  const args = { topics: [T1, T2], session, runCypher: h.runCypher, embedNeuron: h.embedNeuron, log: h.log };
+  await Promise.all([prowler.deepResearch(args), prowler.deepResearch(args)]);
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls.filter(c => c.includes(T1)).length, 1);
+  assert.equal(fetchCalls.filter(c => c.includes(T2)).length, 1);
+});
+
+test('two overlapping calls for one session stay inside the session budget', async () => {
+  const h = harness();
+  const session = {};
+  const base = { session, runCypher: h.runCypher, embedNeuron: h.embedNeuron, log: h.log };
+  await Promise.all([
+    prowler.deepResearch({ ...base, topics: [T1, T2] }),
+    prowler.deepResearch({ ...base, topics: [T3, 'message queue design pattern'] }),
+  ]);
+  assert.equal(fetchCalls.length, 2, 'default budget is 2 per session');
+  assert.equal(session.deepResearchTopics.length, 2);
+});
+
 test('a session stops at its budget even when new topics keep arriving', async () => {
   const h = harness();
   const session = {};

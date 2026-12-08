@@ -163,14 +163,19 @@ export default {
     // Stop fires after every turn, so the budget is kept on the session: a
     // topic is tried once, and a session gets maxDeepResearchPerSession tries.
     const tried = session ? (session.deepResearchTopics ||= []) : [];
-    const budget = (daemonConfig.maxDeepResearchPerSession ?? 2) - tried.length;
-    const researchTopics = researchable.filter(t => !tried.includes(t)).slice(0, Math.max(0, budget));
+    const maxTries = daemonConfig.maxDeepResearchPerSession ?? 2;
+    const researchTopics = researchable.filter(t => !tried.includes(t)).slice(0, Math.max(0, maxTries - tried.length));
     if (researchTopics.length === 0) return { neurons: 0 };
 
     let neuronsCreated = 0;
     log('research', 'info', `deep research: ${researchTopics.length} topics (filtered from ${topics.length})`);
 
     for (const topic of researchTopics) {
+      // Checked again here, and claimed before the first await: another call
+      // for the same session may have run while this one was waiting, and the
+      // list above was fixed before that.
+      if (tried.length >= maxTries) break;
+      if (tried.includes(topic)) continue;
       tried.push(topic);
       try {
         // Check before the paid call, not after it.
