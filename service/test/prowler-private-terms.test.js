@@ -74,9 +74,24 @@ test('no list configured means no private terms', async () => {
   assert.equal(r.neurons, 2);
 });
 
-test('a list that is not an array is treated as empty', async () => {
-  configure({ privateTerms: 'bluebird' });
-  assert.equal((await deep([PRIVATE])).neurons, 1);
+test('a single string is a list of one term', async () => {
+  configure({ privateTerms: 'Bluebird' });
+  assert.equal((await deep([PRIVATE, PLAIN])).neurons, 1);
+  assert.equal(fetchCalls.length, 1);
+  assert.deepEqual(await brave('What is the Bluebird rollout strategy' + PROMPT_TAIL), []);
+  assert.equal(fetchCalls.length, 1, 'no web search for the prompt either');
+});
+
+test('any other value that is not a list is ignored, with one warning', async () => {
+  configure({ privateTerms: { bluebird: true } });
+  const logs = [];
+  const run = () => prowler.deepResearch({ topics: [PRIVATE], session: {}, runCypher: async () => [], embedNeuron: async () => {}, log: (source, level, msg) => logs.push({ level, msg }) });
+  assert.equal((await run()).neurons, 1);
+  await run();
+  const warnings = logs.filter(l => l.level === 'warn');
+  assert.equal(warnings.length, 1, 'once per process');
+  assert.match(warnings[0].msg, /prowler\.privateTerms/);
+  assert.match(warnings[0].msg, /IGNORED/);
 });
 
 test('the earlier key name is still read, alone or beside the new one', async () => {

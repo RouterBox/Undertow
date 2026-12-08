@@ -53,12 +53,25 @@ function isResearchWorthy(prompt) {
 // them, so research comes back about an unrelated subject that shares the
 // name, and the term itself leaves the machine. Empty by default; list your
 // own in the daemon config under prowler.privateTerms (case-insensitive
-// substrings).
-function privateTerms(daemonConfig) {
+// substrings). A single string is read as a list of one. Any other value that
+// is not a list cannot be used: it is reported once, because ignoring it in
+// silence would send the terms it was meant to protect to the web.
+let warnedBadPrivateTerms = false;
+
+function privateTerms(daemonConfig, log = () => {}) {
   // swarmLexicon is the earlier name of the same list and is still read.
-  return [daemonConfig?.privateTerms, daemonConfig?.swarmLexicon]
-    .flatMap(list => (Array.isArray(list) ? list : []))
-    .map(term => String(term).toLowerCase())
+  return ['privateTerms', 'swarmLexicon']
+    .flatMap(key => {
+      const value = daemonConfig?.[key];
+      if (Array.isArray(value)) return value;
+      if (typeof value === 'string') return [value];
+      if (value !== undefined && value !== null && !warnedBadPrivateTerms) {
+        warnedBadPrivateTerms = true;
+        log('research', 'warn', `prowler.${key} must be a list of strings (or one string) and is IGNORED as configured: no term from it is kept from web research`);
+      }
+      return [];
+    })
+    .map(term => String(term).trim().toLowerCase())
     .filter(Boolean);
 }
 
@@ -113,7 +126,7 @@ export default {
     if (!isResearchWorthy(prompt)) return [];
 
     // A prompt that names a private term never goes to the web
-    if (isPrivateTopic(prompt, privateTerms(daemonConfig))) {
+    if (isPrivateTopic(prompt, privateTerms(daemonConfig, log))) {
       log('research', 'info', 'brave skipped: prompt names a private term');
       return [];
     }
@@ -156,7 +169,7 @@ export default {
     if (!topics || topics.length === 0) return { neurons: 0 };
 
     // Filter to genuinely researchable topics that name no private term
-    const terms = privateTerms(daemonConfig);
+    const terms = privateTerms(daemonConfig, log);
     const researchable = topics.filter(t => isResearchableTopic(t) && !isPrivateTopic(t, terms));
     const privateSkipped = topics.filter(t => isResearchableTopic(t) && isPrivateTopic(t, terms)).length;
     if (privateSkipped > 0) {
