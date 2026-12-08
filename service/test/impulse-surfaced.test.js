@@ -346,6 +346,22 @@ for (const [what, text] of [
   });
 }
 
+for (const [flashMode, text, re] of [
+  ['haiku', '{"topics_detected": [], "note": "the user asked about the kettle thermostat"}', /^model reply \((\d+) chars\) had no flashes array$/],
+  ['both', '{"flashes": "A and B both apply"}', /^model reply \((\d+) chars\) had no flashes array$/],
+  ['curated', '{"selected": "the kettle thermostat one"}', /^curated: model reply \((\d+) chars\) had no usable selected array$/]
+]) {
+  test(`${flashMode}: a reply of the wrong shape is logged by length only, with none of its text`, async () => {
+    const h = harness({ candidates: ['A', 'B'], flashMode, haikuText: text });
+    await handleQuery(h.deps);
+    const line = h.logs.find(l => l[1] === 'warn' && re.test(l[2]));
+    assert.ok(line, 'logged');
+    assert.equal(Number(line[2].match(re)[1]), text.length);
+    assert.equal(line[3], undefined, 'no detail: the reply can repeat the prompt or the memories');
+    assert.ok(!h.logs.some(l => JSON.stringify(l).includes('kettle thermostat') && l[1] === 'warn'), 'no reply text in any warning');
+  });
+}
+
 // --- both mode: a raw line is not repeated, but its neuron stays a candidate ---
 
 test('both: on a 12-neuron graph the raw lines run out, the model still gets every candidate', async () => {

@@ -620,7 +620,8 @@ Select the candidates worth surfacing (possibly none). Return JSON.`);
     const responseText = queryResult.response.content[0]?.text || '{}';
     const sel = parseCuratedSelection(responseText, unique.length);
     if (sel.malformed) {
-      log('query', 'warn', 'curated: model response had no usable selected array', { detail: responseText.substring(0, 400) });
+      // Length only: the reply can repeat the prompt or the candidate memories.
+      log('query', 'warn', `curated: model reply (${responseText.length} chars) had no usable selected array`);
     }
     if (sel.topics.length) {
       session.activeTopics = [...new Set([...sel.topics, ...session.activeTopics])].slice(0, 10);
@@ -706,7 +707,8 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
     parsed = { flashes: [], topics_detected: [] };
   }
   if (!Array.isArray(parsed.flashes)) {
-    log('query', 'warn', 'model response had no flashes array', { detail: responseText.substring(0, 400) });
+    // Length only: the reply can repeat the prompt or the candidate memories.
+    log('query', 'warn', `model reply (${responseText.length} chars) had no flashes array`);
     parsed.flashes = [];
   }
 
