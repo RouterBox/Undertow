@@ -86,21 +86,31 @@ export function describeLocalLoadFailure(cfg, err) {
   ].join('\n');
 }
 
+// A failed load is tried again after this long (on the next embedding call),
+// so a cause that goes away (the model host was unreachable, the files were
+// put in place) does not need a restart. Calls in between are refused at once.
+const LOCAL_LOAD_RETRY_MS = 10 * 60 * 1000;
+const importTransformers = () => import('@huggingface/transformers');
+
 let localExtractor = null;
 let localLoading = null;
 let localLoadError = null;
+let localLoadFailedAt = 0;
+let loadTransformers = importTransformers;
 async function getLocalExtractor() {
   if (localExtractor) return localExtractor;
   if (!localLoading) {
     const cfg = resolveLocalConfig();
-    localLoading = import('@huggingface/transformers')
+    localLoading = loadTransformers()
       .then(async ({ pipeline, env }) => {
         applyTransformersEnv(env, cfg);
         localExtractor = await pipeline('feature-extraction', cfg.model, { dtype: LOCAL_DTYPE });
+        localLoadError = null;
         return localExtractor;
       })
       .catch((e) => {
         localLoadError = describeLocalLoadFailure(cfg, e);
+        localLoadFailedAt = Date.now();
         throw new Error(localLoadError);
       });
   }
@@ -129,6 +139,13 @@ export function _resetLocalEmbeddings() {
   localExtractor = null;
   localLoading = null;
   localLoadError = null;
+  localLoadFailedAt = 0;
+  loadTransformers = importTransformers;
+}
+
+/** Replace the function that loads the transformers library (tests). */
+export function _setLocalLoader(fn) {
+  loadTransformers = fn;
 }
 
 // --- call health ---
@@ -205,7 +222,14 @@ export function _resetEmbeddingHealth() {
 export async function getEmbedding(text) {
   try {
     if (providerName() === 'local') {
-      if (localLoadError) { countLoadFailure(); return null; } // already reported loudly
+      if (localLoadError) {
+        if (Date.now() - localLoadFailedAt < LOCAL_LOAD_RETRY_MS) { countLoadFailure(); return null; } // already reported loudly
+        // Cool-down over: this call tries the load again. The error stays set
+        // until the load succeeds, and the time is moved on so that calls
+        // arriving meanwhile are refused instead of each starting a load.
+        localLoadFailedAt = Date.now();
+        localLoading = null;
+      }
       const extractor = await getLocalExtractor();
       const out = await extractor(String(text), { pooling: 'mean', normalize: true });
       recordSuccess();
