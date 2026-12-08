@@ -1,0 +1,103 @@
+// A flash entry is judged only against the turn it was injected in. An entry
+// still open from an earlier turn (interrupted, or its model call failed) used
+// to be sent to the judge as "injected this turn" and judged against a reply
+// that never saw it. It is now closed with no verdict.
+// Stubbed runCypher / callAnthropic and a temp transcript; no Neo4j or network.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { handleSummarize } from '../daemons/dreamer.js';
+
+const MIN = 60 * 1000;
+
+function transcriptFile(promptAt) {
+  const dir = mkdtempSync(join(tmpdir(), 'undertow-own-turn-'));
+  const path = join(dir, 't.jsonl');
+  const prompt = { type: 'user', turnOrigin: 'human', message: { role: 'user', content: 'How long should the kettle rest?' } };
+  if (promptAt !== undefined) prompt.timestamp = new Date(promptAt).toISOString();
+  writeFileSync(path, [
+    JSON.stringify(prompt),
+    JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Two minutes off the boil.' }] } })
+  ].join('\n'));
+  return path;
+}
+
+const entryFor = (name, flash, turn) => ({
+  turn, flashes: [flash], flashNeurons: [name], sourceNeurons: [name],
+  neuronDomains: { [name]: true }, neuronDaemons: { [name]: 'vector' }
+});
+
+// The stub judge dismisses every flash it is shown.
+function harness({ transcript, entries }) {
+  const writes = [];
+  const logs = [];
+  const prompts = [];
+  const deps = {
+    req_body: { session_id: 's1', transcript_path: transcript },
+    session: { activeTopics: [], pendingFlashes: entries },
+    runCypher: async (q, p) => {
+      if (/times_(pursued|dismissed) = n\.times_\1 \+ 1/.test(q)) writes.push(p.name);
+      return [];
+    },
+    callAnthropic: async (model, system, prompt) => {
+      prompts.push(prompt);
+      const shown = entries.flatMap(e => e.flashes).filter(f => prompt.includes(f));
+      return { model: 'claude-sonnet-5-5', response: { content: [{ text: JSON.stringify({
+        insights: [], updates: [], train_of_thought: [], flash_results: shown.map(f => ({ flash_text: f, status: 'dismissed' }))
+      }) }] } };
+    },
+    embedNeuron: async () => {}, randomUUID: () => 'u',
+    isDaemonEnabled: () => false, getDaemonConfig: () => ({}),
+    wonder: {}, spider: {}, janitor: {}, prowler: {},
+    log: (endpoint, level, message) => logs.push(message)
+  };
+  return { deps, writes, logs, prompts };
+}
+
+test('an entry left over from an earlier turn is not sent to the judge and gets no verdict', async () => {
+  const now = Date.now();
+  const promptAt = now - MIN;
+  const leftOver = entryFor('Descaling', 'descaling flash from the interrupted turn', promptAt - 2 * MIN);
+  const own = entryFor('Kettle rest', 'kettle rest flash from this turn', promptAt + 1500);
+  const h = harness({ transcript: transcriptFile(promptAt), entries: [leftOver, own] });
+  await handleSummarize(h.deps);
+
+  assert.equal(h.prompts.length, 1);
+  assert.ok(h.prompts[0].includes(own.flashes[0]));
+  assert.ok(!h.prompts[0].includes(leftOver.flashes[0]), 'the left-over flash is not listed as injected this turn');
+  assert.deepEqual(h.writes, ['Kettle rest'], 'only this turn\'s neuron gets an outcome');
+  assert.equal(own.judged, true);
+  assert.equal(leftOver.judged, true, 'closed, so no later Stop judges it either');
+  assert.ok(h.logs.includes('1 flash entry left over from an earlier turn: closed with no verdict'));
+});
+
+test('an entry injected just before the prompt line was written belongs to the turn', async () => {
+  const promptAt = Date.now() - MIN;
+  const own = entryFor('Kettle rest', 'kettle rest flash from this turn', promptAt - 800);
+  const h = harness({ transcript: transcriptFile(promptAt), entries: [own] });
+  await handleSummarize(h.deps);
+  assert.deepEqual(h.writes, ['Kettle rest']);
+});
+
+test('an entry of a turn that ran longer than 10 minutes is still judged at its Stop', async () => {
+  const promptAt = Date.now() - 25 * MIN;
+  const own = entryFor('Kettle rest', 'kettle rest flash from this turn', promptAt + 2000);
+  const h = harness({ transcript: transcriptFile(promptAt), entries: [own] });
+  await handleSummarize(h.deps);
+  assert.deepEqual(h.writes, ['Kettle rest']);
+});
+
+test('a transcript with no prompt time: every open entry of the last 10 minutes is judged, as before', async () => {
+  const now = Date.now();
+  const recent = entryFor('Descaling', 'descaling flash', now - 3 * MIN);
+  const own = entryFor('Kettle rest', 'kettle rest flash', now - MIN);
+  const old = entryFor('Limescale', 'limescale flash', now - 11 * MIN);
+  const h = harness({ transcript: transcriptFile(undefined), entries: [old, recent, own] });
+  await handleSummarize(h.deps);
+  assert.deepEqual(h.writes.sort(), ['Descaling', 'Kettle rest']);
+  assert.equal(old.judged, undefined, 'outside the window: left as it was');
+});

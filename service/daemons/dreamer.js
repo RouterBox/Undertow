@@ -137,7 +137,8 @@ const EXCERPT_PROMPT_MAX_CHARS = 1000;
 // the last prompt. Returns { prompt, reply, origin } where reply holds one item
 // per assistant text block ({ text }) or tool call ({ tool }), injected flash
 // blocks stripped, and origin is the turnOrigin Claude Code stamps on that
-// prompt line ('human', 'scheduled', 'task_notification', ...; null when absent).
+// prompt line ('human', 'scheduled', 'task_notification', ...; null when absent),
+// and at is the time on that line in epoch milliseconds (null when it has none).
 // Returns null when the text is not JSONL or holds no messages.
 //
 // What starts a turn: a user line with text that is not harness text. Harness
@@ -149,6 +150,7 @@ function parseTurn(raw) {
   let prompt = null;
   let reply = [];
   let origin = null;
+  let at = null;
   for (const line of String(raw || '').split('\n')) {
     if (!line.trim()) continue;
     let entry;
@@ -163,7 +165,11 @@ function parseTurn(raw) {
     if (entry.type === 'user') {
       // A user line holding only tool_result blocks is not a prompt.
       const text = stripUndertowInjections(blocks.filter(b => b?.type === 'text').map(b => b.text || '').join('\n')).trim();
-      if (text) { prompt = text; reply = []; origin = hasOrigin ? entry.turnOrigin : null; }
+      if (text) {
+        prompt = text; reply = []; origin = hasOrigin ? entry.turnOrigin : null;
+        const ms = Date.parse(entry.timestamp);
+        at = Number.isFinite(ms) ? ms : null;
+      }
       continue;
     }
     for (const b of blocks) {
@@ -177,7 +183,14 @@ function parseTurn(raw) {
     }
   }
   if (prompt === null && reply.length === 0) return null;
-  return { prompt, reply, origin };
+  return { prompt, reply, origin, at };
+}
+
+// When the current turn's prompt was written, in epoch milliseconds; null when
+// the transcript does not say.
+function turnStartedAt(raw) {
+  const turn = parseTurn(raw);
+  return turn && turn.prompt !== null ? turn.at : null;
 }
 
 // The end of a transcript, far enough back to hold the current turn: read in
@@ -427,6 +440,10 @@ function parseErrorShape(e) {
   return `${name} at position ${at ? at[1] : 'unknown'}`;
 }
 
+// Which flash entries a Stop judges (see handleSummarize).
+const TURN_START_SLACK_MS = 5 * 1000;
+const UNDATED_TURN_WINDOW_MS = 10 * 60 * 1000;
+
 async function handleSummarize({ req_body, session, runCypher, callAnthropic, embedNeuron, randomUUID, isDaemonEnabled, getDaemonConfig, wonder, spider, janitor, prowler, log, skipWonder = false, agentSession = false, holdUnknown = false, summarizeRetry = {} }) {
   const { session_id, transcript_path, cwd } = req_body;
   const stopAt = Date.now();
@@ -444,6 +461,7 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   // Read transcript if available
   let transcript = '';
   let paragraphs = [];
+  let startedAt = null;
   // Identity of this turn for the connection-failure retry (summarize-retry.js):
   // the session and the excerpt. Null when no transcript was read, since two
   // such turns cannot be told apart.
@@ -453,6 +471,7 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
       const raw = await readTurnText(transcript_path);
       transcript = buildTranscriptExcerpt(raw) ?? stripUndertowInjections(raw).slice(-2000);
       paragraphs = restatementParagraphs(raw);
+      startedAt = turnStartedAt(raw);
       turnKey = createHash('sha1').update(`${session_id}\n${transcript}`).digest('hex');
     } catch {
       transcript = '[transcript unavailable]';
@@ -467,11 +486,33 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
     return;
   }
 
-  // Get recent pending flashes for pursuit detection. An entry is judged at one
-  // Stop only: once judged it stays in pendingFlashes (explicit feedback still looks
-  // it up) but is not sent or counted again.
-  const evaluated = session.pendingFlashes
-    .filter(f => !f.judged && !f.judging && Date.now() - f.turn < 10 * 60 * 1000);
+  // The flash entries to judge at this Stop: the ones injected in this turn. An
+  // entry is judged at one Stop only: once judged it stays in pendingFlashes
+  // (explicit feedback still looks it up) but is not sent or counted again.
+  //
+  // An entry belongs to the turn when it was injected at or after the turn's
+  // prompt (the time on the prompt line of the transcript; Impulse records the
+  // injection a moment before or after that line is written, hence the slack).
+  // An open entry from before the prompt is left over from an earlier turn: one
+  // that was interrupted, or whose model call or reply failed. This turn's reply
+  // says nothing about it, so it is closed with no verdict, neither pursued nor
+  // dismissed, rather than judged against the wrong reply. Explicit feedback on
+  // its neurons still applies.
+  // When the transcript gives no prompt time (no transcript, or not JSONL), the
+  // turn cannot be told apart: every open entry of the last 10 minutes is judged,
+  // as before.
+  const open = session.pendingFlashes.filter(f => !f.judged && !f.judging);
+  let evaluated;
+  if (startedAt === null) {
+    evaluated = open.filter(f => Date.now() - f.turn < UNDATED_TURN_WINDOW_MS);
+  } else {
+    evaluated = open.filter(f => f.turn >= startedAt - TURN_START_SLACK_MS);
+    const leftOver = open.filter(f => !evaluated.includes(f));
+    for (const entry of leftOver) entry.judged = true;
+    if (leftOver.length) {
+      log('summarize', 'info', `${leftOver.length} flash entr${leftOver.length === 1 ? 'y' : 'ies'} left over from an earlier turn: closed with no verdict`);
+    }
+  }
   const recentFlashes = evaluated.flatMap(f => f.flashes);
 
   // Claim the entries before the await: Stops for one session can overlap, and a
