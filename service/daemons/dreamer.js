@@ -464,18 +464,42 @@ function parseErrorShape(e) {
   return `${name} at position ${at ? at[1] : 'unknown'}`;
 }
 
-// True when the live neuron `name` was created after `at` (epoch milliseconds),
-// or when that cannot be read. False when it is older or does not exist.
-async function changedSince({ runCypher, name, ns, at, log }) {
-  if (typeof name !== 'string' || !name) return false;
+// For a turn whose model call is retried later: which version of each listed
+// neuron was live when the call first failed, as Map name -> uid. A
+// supersession puts a new neuron, with a new uid, under the name, so the uid
+// says which version it is. Read from the database and later compared with
+// the database (versionChanged), so no clock is involved. On a failed read the
+// map is empty, and no update of the retried turn can be shown to be safe.
+async function liveVersions({ runCypher, names, ns, log }) {
+  const versions = new Map();
+  if (!names.length) return versions;
+  try {
+    const rows = await runCypher(
+      `MATCH (n:Neuron) WHERE n.name IN $names AND ${nsPredicate('n')} AND n.superseded IS NULL
+       RETURN n.name AS name, n.uid AS uid`,
+      { names, ns }
+    );
+    for (const r of rows || []) versions.set(r.name, r.uid ?? null);
+  } catch (e) {
+    log('summarize', 'warn', `versions of the listed neurons could not be read for the retry: ${e.message}`);
+  }
+  return versions;
+}
+
+// True when the live neuron `name` is not the version recorded in `versions`:
+// it has another uid, no version of it was recorded, or it cannot be read now.
+// False when it is the same version, and when no live neuron has the name
+// (nothing would be overwritten; the update is then handled as unresolved).
+async function versionChanged({ runCypher, name, ns, versions, log }) {
   try {
     const rows = await runCypher(
       `MATCH (n:Neuron {name: $name})
        WHERE ${nsPredicate('n')} AND n.superseded IS NULL
-       RETURN n.created_at > datetime({epochMillis: toInteger($at)}) AS newer LIMIT 1`,
-      { name, ns, at }
+       RETURN n.uid AS uid LIMIT 1`,
+      { name, ns }
     );
-    return rows?.[0]?.newer === true;
+    if (!rows?.length) return false;
+    return !versions.has(name) || versions.get(name) !== (rows[0].uid ?? null);
   } catch (e) {
     log('summarize', 'warn', `could not check whether a neuron changed since the turn: ${e.message}`);
     return true;
@@ -598,6 +622,8 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   // turn's excerpt and this turn's flashes however late it runs; the claim on
   // the flash entries is held for the whole wait, so no later Stop judges them.
   let retried = false;
+  // Read when the model call first fails (liveVersions); null until then.
+  let versionsAtStop = null;
   try {
   const summarizeSystem = agentSession ? AGENT_SUMMARIZE_SYSTEM_PROMPT : SUMMARIZE_SYSTEM_PROMPT;
   const summarizePrompt = `Transcript excerpt (end of turn):
@@ -612,7 +638,16 @@ ${flashNeuronNames.map(n => `- ${n}`).join('\n')}
 Analyze this turn. Return JSON with insights, train_of_thought, and flash_results.`;
   const ask = async (maxTokens) => {
     const { result, attempts } = await callWithConnectionRetry(
-      () => callAnthropic(SUMMARIZE_MODEL, summarizeSystem, summarizePrompt, maxTokens, { throwOnConnectionError: true }),
+      async () => {
+        try {
+          return await callAnthropic(SUMMARIZE_MODEL, summarizeSystem, summarizePrompt, maxTokens, { throwOnConnectionError: true });
+        } catch (e) {
+          // The call may now be made again much later: note which version of
+          // each listed neuron is live at this moment, seconds after the Stop.
+          versionsAtStop ??= await liveVersions({ runCypher, names: flashNeuronNames, ns, log });
+          throw e;
+        }
+      },
       { key: turnKey, who, log, ...summarizeRetry }
     );
     if (attempts > 1) retried = true;
@@ -730,14 +765,18 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   if (!agentSession && !holdAll && Array.isArray(parsed.updates) && parsed.updates.length) {
     //
     // A turn whose model call was retried is applied late, up to about 45
-    // minutes after its Stop. If the neuron it names got a new version in the
-    // meantime (a supersession makes a new neuron under the name), the late
-    // update holds the older knowledge and is not applied. When the check itself
-    // fails the update is not applied either: it cannot be shown to be safe.
+    // minutes after its Stop. If the neuron an update names got a new version
+    // in the meantime, the late update holds the older knowledge and is not
+    // applied. The version live when the call first failed (versionsAtStop) is
+    // compared with the version live now, by uid. The update is also not
+    // applied when that cannot be established: no version was recorded for the
+    // name, or the read now fails. A name no live neuron has is not blocked
+    // here; nothing would be overwritten.
     let stale = 0;
     for (const upd of parsed.updates) {
       if (!upd || typeof upd !== 'object') continue;
-      if (retried && await changedSince({ runCypher, name: upd.existing_name, ns, at: stopAt, log })) {
+      if (retried && flashNeuronNames.includes(upd.existing_name)
+        && await versionChanged({ runCypher, name: upd.existing_name, ns, versions: versionsAtStop || new Map(), log })) {
         stale++;
         continue;
       }
@@ -763,7 +802,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
       }
     }
     if (stale) {
-      log('summarize', 'warn', `${stale} of ${parsed.updates.length} update(s) from a retried turn not applied: the neuron changed after the turn's Stop`);
+      log('summarize', 'warn', `${stale} of ${parsed.updates.length} update(s) from a retried turn not applied: the neuron changed after the turn's Stop, or that could not be checked`);
     }
   }
 
