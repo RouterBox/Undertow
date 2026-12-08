@@ -1,10 +1,8 @@
-// A turn that only restates an injected flash is not pursuit (re-flash
-// investigation 2026-11-27): the judge said "pursued", the neuron was rewarded
-// and ranked top again next tick. Dreamer now withholds an inferred pursuit when
+// A turn that only restates an injected flash is not pursuit: the judge said
+// "pursued", the neuron was rewarded and ranked top again at the next prompt. Dreamer now withholds an inferred pursuit when
 // a paragraph of the assistant's own text echoes the neuron (echoOf), and logs it.
 // Only on a turn no person started (turnOrigin 'scheduled', 'task_notification'):
-// a person's turn that answers by quoting a flashed memory is real use (PR 49
-// review). Fixtures are invented (a bread oven); they exercise the same sides
+// a person's turn that answers by quoting a flashed memory is real use. Fixtures are invented (a bread oven); they exercise the same sides
 // of the echo thresholds: RESTATED and QUOTED share most of their words with the
 // neuron, BUILT_ON shares fewer than ECHO_MIN_SHARED.
 // Uses stubbed runCypher / callAnthropic and a temp transcript; no Neo4j or network.
@@ -142,7 +140,7 @@ test('a judged dismissal is unaffected by the check', async () => {
   assert.equal(h.count(PURSUE_RE), 0);
 });
 
-// Synthetic version of the reviewed real use: a person asks about a project and
+// Synthetic version of real use: a person asks about a project and
 // the reply answers by quoting the flashed memory almost word for word.
 const QUOTED = 'From Undertow: Bread oven thermostat overshoot. The bread oven thermostat overshoots by 15 degrees '
   + 'on preheat, so wait for the second click: the chamber overshoots when the oven first reaches its set temperature and settles at the second click of the relay, so load the loaves then.';

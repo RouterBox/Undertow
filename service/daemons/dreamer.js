@@ -251,8 +251,8 @@ function paragraphsOf(turn) {
 
 // The paragraphs the restatement check may use: only on a turn no person
 // started (a scheduled wakeup, a task notification). A person's turn that answers
-// by quoting a flashed memory overlaps the neuron too, and that is real use
-// (PR 49 review, 2026-11-27), so it gets [] and the check never runs. A
+// by quoting a flashed memory overlaps the neuron too, and that is real use,
+// so it gets [] and the check never runs. A
 // transcript with no turnOrigin also gets []: when unsure, keep the pursuit.
 function restatementParagraphs(raw) {
   const turn = parseTurn(raw);
@@ -336,7 +336,7 @@ function firstSentence(text) {
 // in the last ECHO_WINDOW_MS. Lexical only, so it works when embeddings do not:
 // the share of distinct content words (lexical.js tokenize, over name + summary
 // + body) the two have in common, out of the smaller set (overlap coefficient).
-// Measured on 73 labelled held insights (2026-11-25/26 reviews): the 35 echoes
+// Measured on 73 labelled held insights: the 35 echoes
 // scored 0.375-0.72, the 25 keep/rewrite insights at most 0.188. At 0.5 only
 // 22 of 35 echoes were caught; 0.40 catches 34 with no false skip and leaves a
 // wide gap above the highest new insight. At least ECHO_MIN_SHARED words in
@@ -387,9 +387,9 @@ async function recentlyInjected(session, runCypher, ns, log, at) {
   }
 }
 
-// Restatement check (re-flash investigation, 2026-11-27). The judge counts a
+// Restatement check. The judge counts a
 // turn that only restates an injected flash as pursuit, and pursuit rewards the
-// neuron, so a heartbeat session that repeats a flash back keeps it on top. Before
+// neuron, so a scheduled session that repeats a flash back keeps it on top. Before
 // an inferred pursuit is applied, the neuron is compared with each paragraph of
 // the assistant's own text in the turn using the held-insight echo check (echoOf,
 // ECHO_THRESHOLD): a paragraph that echoes the neuron means the pursuit is a
@@ -1255,7 +1255,7 @@ async function handleRehydrate({ req_body, session, runCypher, log }) {
 }
 
 // Stop-hook entry that applies turn habituation: a habituated turn is a
-// heartbeat, so no daemon takes a turn there. 'repeat' skips everything;
+// routine repeat, so no daemon takes a turn there. 'repeat' skips everything;
 // 'plumbing' skips only Wonder's prepare (task notifications often carry real
 // work, so Dreamer/Spider/Janitor/Prowler still run - deliberate carve-out).
 async function summarizeForTurn(deps, keeper) {
@@ -1268,7 +1268,8 @@ async function summarizeForTurn(deps, keeper) {
   }
   // Who is on the other end decides what Dreamer may write (see held.js). The
   // rosters are asked first (the Stop response is already sent), so a session a
-  // launcher lists is known as an agent before it is classed. With the Keeper's
+  // roster lists is known as an agent before it is classed. (A roster is a
+  // configured URL that lists the automated agent sessions now running.) With the Keeper's
   // agentInsights on, an agent session is summarized like a person's.
   // When a roster did not answer and nothing else says who the session is, the
   // session may be a person's: the turn is summarized by the ordinary prompt and
@@ -1285,7 +1286,7 @@ async function summarizeForTurn(deps, keeper) {
     else if (roster === 'unknown' && who.why !== 'declared') {
       holdUnknown = true;
       countHeld('heldOnUnknownTurns');
-      deps.log('keeper', 'info', `a launcher roster did not answer: turn of ${String(sid).slice(0, 8)} is held as unknown`);
+      deps.log('keeper', 'info', `a roster did not answer: turn of ${String(sid).slice(0, 8)} is held as unknown`);
     }
   }
   await handleSummarize({ ...deps, skipWonder: reason === 'plumbing', agentSession, holdUnknown });
