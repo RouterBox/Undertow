@@ -74,7 +74,7 @@ export async function lexicalSearch({ prompt, runCypher, k = 8, ns = null }) {
     MATCH (n:Neuron {name: nm}) WHERE ${livePredicate('n')}
     WITH n,
          CASE n.tier WHEN 'T1_index' THEN 0.005 WHEN 'T2_working' THEN 0.02 ELSE 0.05 END AS lambda,
-         duration.between(n.last_surfaced, datetime()).days AS daysSince
+         duration.inDays(n.last_surfaced, datetime()).days AS daysSince
     WITH n, n.base_score * exp(-lambda * daysSince) AS liveDecay
     WHERE liveDecay > 10
     RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
