@@ -538,7 +538,7 @@ function listableName(n) {
     && n === n.trim() && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(n);
 }
 
-async function handleSummarize({ req_body, session, runCypher, callAnthropic, embedNeuron, randomUUID, isDaemonEnabled, getDaemonConfig, wonder, spider, janitor, prowler, log, skipWonder = false, agentSession = false, holdUnknown = false, summarizeRetry = {} }) {
+async function handleSummarize({ req_body, session, runCypher, callAnthropic, embedNeuron, randomUUID, isDaemonEnabled, getDaemonConfig, wonder, spider, janitor, prowler, log, skipWonder = false, agentSession = false, holdUnknown = false, rosterUnanswered = false, summarizeRetry = {} }) {
   const { session_id, transcript_path, cwd } = req_body;
   const stopAt = Date.now();
 
@@ -838,7 +838,15 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // it (held.js). A session that declared its own namespace is already apart
   // from the live graph, so its insights stay in that namespace.
   const held = (agentSession && !ns) || holdAll;
-  const originKind = agentSession ? 'agent' : (holdUnknown ? 'unknown' : 'human');
+  // origin_kind of what this turn writes (new insights and topic neurons):
+  //   'agent'             an agent session
+  //   'unknown'           held, because a roster did not answer (policy 'hold')
+  //   'roster-unanswered' written live while a roster did not answer (policy
+  //                       'live'): taken for a person's, never confirmed
+  //   'human'             everything else
+  // An update that supersedes a neuron keeps no origin of its own, so a
+  // correction applied during an outage is not marked.
+  const originKind = agentSession ? 'agent' : (holdUnknown ? 'unknown' : (rosterUnanswered ? 'roster-unanswered' : 'human'));
   const insightNs = held ? HELD_NAMESPACE : ns;
   if (agentSession) {
     // Counted, not only logged: a turn where the model offered nothing is
@@ -1393,7 +1401,13 @@ async function summarizeForTurn(deps, keeper) {
   // A held insight can be released; one written live cannot be taken back. The
   // kind rule and the agent prompt apply only to a session known to be an agent.
   // The session is not flagged, so the next turn asks again.
-  const roster = await keeper.askRoster(sid);
+  //
+  // With agentRosterUnreachable 'live' (the default) such a turn is not held:
+  // it is taken for a person's and written live. Nothing confirmed that it is
+  // a person's, so what it writes is marked origin 'roster-unanswered' instead
+  // of 'human' (rosterUnanswered below), and can be found later by that value.
+  let unanswered = false;
+  const roster = await keeper.askRoster(sid, undefined, { onUnanswered: () => { unanswered = true; } });
   const who = keeper.sessionKind(sid, deps.req_body.cwd);
   let agentSession = false;
   let holdUnknown = false;
@@ -1405,7 +1419,9 @@ async function summarizeForTurn(deps, keeper) {
       deps.log('keeper', 'info', `a roster did not answer: turn of ${String(sid).slice(0, 8)} is held as unknown`);
     }
   }
-  await handleSummarize({ ...deps, skipWonder: reason === 'plumbing', agentSession, holdUnknown });
+  // A session declared human, or already known as an agent, is not in doubt.
+  const rosterUnanswered = unanswered && who.kind !== 'agent' && who.why !== 'declared';
+  await handleSummarize({ ...deps, skipWonder: reason === 'plumbing', agentSession, holdUnknown, rosterUnanswered });
   return { skipped: false };
 }
 

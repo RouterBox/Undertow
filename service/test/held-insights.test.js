@@ -601,16 +601,36 @@ test("Stop with a roster that does not answer: by default the turn is a person's
     hookSession(sid);
     const h = stopDeps(sid, 'C:/work/app', {
       insights: [{ name: 'Proofing needs warmth', node_type: 'fact', flash_summary: 'Dough proofs faster when warm', body: 'Two sentences of body. Enough to pass.' }],
-      updates: []
+      updates: [],
+      train_of_thought: ['Dough proofing', 'Kitchen temperature']
     });
     await summarizeForTurn(h.deps, keeper);
     assert.deepEqual(h.prompts, [SUMMARIZE_SYSTEM_PROMPT]);
     const all = createdBy(h);
+    assert.equal(all.length, 3, 'one insight and two topic neurons');
     assert.ok(all.length >= 1 && all.every(p => p.ns === null), 'written to the live graph, nothing held');
     const after = heldCounters();
     assert.equal(after.heldOnUnknownTurns, before.heldOnUnknownTurns);
     assert.equal(after.heldWritten, before.heldWritten);
     assert.equal(keeper.isAgentSession(sid).agent, false, 'not flagged');
+    // Nothing confirmed the session is a person's: what it wrote says so.
+    assert.ok(all.every(p => p.originKind === 'roster-unanswered'), 'insights and topic neurons carry the distinct origin');
+
+    // A session declared human before the outage is not in doubt.
+    const declared = id('stop-outage-live-declared');
+    hookSession(declared);
+    keeper.setKind(declared, 'human');
+    resetRosterCache();
+    const d = stopDeps(declared);
+    await summarizeForTurn(d.deps, keeper);
+    assert.ok(createdBy(d).length >= 1 && createdBy(d).every(p => p.ns === null && p.originKind === 'human'));
+
+    // The roster answers again and does not list the session: a person's, confirmed.
+    resetRosterCache();
+    globalThis.fetch = rosterUp([]);
+    const again = stopDeps(sid);
+    await summarizeForTurn(again.deps, keeper);
+    assert.ok(createdBy(again).length >= 1 && createdBy(again).every(p => p.originKind === 'human'));
   } finally {
     globalThis.fetch = realFetch;
     resetRosterCache();
