@@ -3,8 +3,11 @@
 ## LoCoMo: 74.2%
 
 Undertow scores **74.2%** on the LoCoMo long-conversational-memory benchmark
-(Maharana et al. 2024 — 10 multi-session conversations, 1,986 QA pairs) under a
-conservative, fully reproducible protocol. That places it in the
+(Maharana et al. 2024 — 10 multi-session conversations, 1,986 QA pairs) under the
+conservative protocol described below. The benchmark harness is not part of
+this repository, so the numbers on this page were measured in September
+2026, with the models named below, and cannot be re-run from this checkout;
+the code has changed since. That places it in the
 independently-credible band alongside Zep's corrected self-evaluation (75.1%)
 and Letta's filesystem baseline (74.0%), and clearly above Mem0's independently
 reproduced numbers (62.5–68.5%).
