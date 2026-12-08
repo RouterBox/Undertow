@@ -1395,10 +1395,11 @@ const httpServer = app.listen(PORT, HOST, async () => {
   // Embedding failures and recoveries go to the service log, not only stderr.
   setEmbeddingReporter((msg, level = 'error') => log('embeddings', level, msg));
   try {
-    await runCypher('RETURN 1');
+    // A config file that could not be used is said here, in the service log, at
+    // every start: before the database check, so also when the database is down.
     const daemonCfg = await loadConfig();
-    // A config file that could not be used is said here, in the service log, at every start.
     for (const p of getConfigProblems()) log('startup', p.level, p.message);
+    await runCypher('RETURN 1');
     keeper.init({ log, daemonConfig: daemonCfg.daemons?.keeper });
     await ensurePursuitDayConstraint({ runCypher, log });
     const enabledDaemons = Object.entries(daemonCfg.daemons || {})

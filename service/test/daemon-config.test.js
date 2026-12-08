@@ -284,3 +284,33 @@ test('POST daemon-config: a body that is not a JSON object is answered 400, a va
     assert.equal((await post({ enabled: false })).status, 500);
   } finally { f.done(); }
 });
+
+test('a defaults file that parses but has no daemons object, or a block that is not an object, is reported and replaced by the built-in defaults', async () => {
+  for (const content of ['{}', '{"daemons": []}', '{"daemons": "all", "global": {}}']) {
+    const f = fixture({ daemons: { keeper: { promoteAfterTurns: 5 } } });
+    try {
+      writeFileSync(f.defaultPath, content);
+      const lines = await errors(() => loadConfig(f));
+      assert.equal(lines.length, 1, content);
+      assert.match(lines[0], /DAEMON DEFAULTS NOT LOADED: .* has no "daemons" object/);
+      assert.ok(lines[0].includes(f.defaultPath));
+      assert.deepEqual(getConfigProblems().map(p => p.level), ['error']);
+      for (const name of ['keeper', 'spider', 'impulse']) assert.equal(isDaemonEnabled(name) && getDaemonConfig(name).enabled, true, `${content}: ${name} still runs`);
+      assert.equal(getDaemonConfig('vaultwatch').enabled, false);
+      assert.equal(getDaemonConfig('keeper').promoteAfterTurns, 5);
+    } finally { f.done(); }
+  }
+  // One damaged block: that daemon falls back, the others keep the file's values.
+  const f = fixture();
+  try {
+    writeFileSync(f.defaultPath, JSON.stringify({ ...DEFAULTS, daemons: { ...DEFAULTS.daemons, keeper: null, janitor: 'on' } }));
+    const lines = await errors(() => loadConfig(f));
+    assert.equal(lines.length, 2);
+    assert.ok(lines.some(l => /DAEMON DEFAULTS DAMAGED: "daemons\.keeper" in /.test(l) && l.includes(f.defaultPath)));
+    assert.ok(lines.some(l => /"daemons\.janitor"/.test(l)));
+    assert.deepEqual(getDaemonConfig('keeper'), { enabled: true });
+    assert.deepEqual(getDaemonConfig('janitor'), { enabled: true });
+    assert.deepEqual(getDaemonConfig('spider'), DEFAULTS.daemons.spider);
+    assert.equal(getConfigProblems().length, 2);
+  } finally { f.done(); }
+});

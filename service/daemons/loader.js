@@ -117,8 +117,19 @@ export function mergeConfig(defaults, local) {
 export async function loadConfig({ defaultPath = DEFAULT_CONFIG_PATH, localPath = LOCAL_CONFIG_PATH } = {}) {
   problems = [];
   const defaults = await readConfigFile(defaultPath);
-  if (!defaults.found || defaults.error) {
-    report('error', `DAEMON DEFAULTS NOT LOADED: ${defaultPath} ${defaults.error ? `could not be read (${defaults.error})` : 'is missing'}. Every daemon runs on the defaults in its own code until the file is restored (it is a tracked file: git checkout -- service/daemon-config.default.json)`);
+  const restore = 'until the file is restored (it is a tracked file: git checkout -- service/daemon-config.default.json)';
+  let base = defaults.value;
+  // Parsed, but without a `daemons` object, is as unusable as not parsed.
+  const unusable = !defaults.found ? 'is missing' : defaults.error ? `could not be read (${defaults.error})` : !isObject(base.daemons) ? 'has no "daemons" object' : null;
+  if (unusable) {
+    report('error', `DAEMON DEFAULTS NOT LOADED: ${defaultPath} ${unusable}. Every daemon runs on the defaults in its own code ${restore}`);
+    base = BUILT_IN_DEFAULTS;
+  } else {
+    for (const [name, block] of Object.entries(base.daemons)) {
+      if (isObject(block)) continue;
+      report('error', `DAEMON DEFAULTS DAMAGED: "daemons.${name}" in ${defaultPath} is not a JSON object. ${name} runs on the defaults in its own code ${restore}`);
+      base = { ...base, daemons: { ...base.daemons, [name]: BUILT_IN_DEFAULTS.daemons[name] || {} } };
+    }
   }
   const local = await readConfigFile(localPath);
   if (local.error) {
@@ -132,7 +143,7 @@ export async function loadConfig({ defaultPath = DEFAULT_CONFIG_PATH, localPath 
       if (!isObject(block)) report('warn', `"daemons.${name}" in ${localPath} is not a JSON object: it is IGNORED and the defaults for ${name} apply`);
     }
   }
-  config = mergeConfig(defaults.value || BUILT_IN_DEFAULTS, local.value);
+  config = mergeConfig(base, local.value);
   return config;
 }
 
