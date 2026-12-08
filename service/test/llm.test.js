@@ -380,3 +380,19 @@ test('safeDetail: query values, credentials in a URL, two-part JWTs and short pr
   assert.equal(safeDetail('see https://docs.example/errors?page=2 at 10:30:15'), 'see https://docs.example/errors?page=2 at 10:30:15');
   assert.equal(safeDetail(null), '');
 });
+
+test('safeDetail: a base64 value with / or + in it is removed whole, tail and padding included', async () => {
+  const { safeDetail } = await import('../llm.js');
+  // Made-up values. In the first no stretch between the separators is 32 long;
+  // the second has a long stretch first and a short tail after a '/'.
+  const broken = ['aB3', 'dE5', 'gH7', 'jK9', 'mN1', 'pQ3', 'sT5', 'vW7', 'yZ9', 'bC1', 'eF3'].join('/').replace(/\/(?=dE5|jK9|pQ3|vW7|bC1)/g, '+') + '==';
+  const tailed = 'Qw7' + 'xY2zAb4'.repeat(5) + '/Rt6+Lm9Zk0=';
+  for (const secret of [broken, tailed]) {
+    const out = safeDetail(`signature ${secret} did not verify`);
+    assert.equal(out, 'signature [redacted] did not verify');
+  }
+  assert.equal(safeDetail(`sig:${tailed}`).includes('Lm9Zk0'), false, 'no tail left behind');
+  // Not base64: a long lower-case URL path, and a short request id, are kept.
+  assert.equal(safeDetail('POST /v1/organizations/workspaces/models/list returned 404'), 'POST /v1/organizations/workspaces/models/list returned 404');
+  assert.equal(safeDetail('request req_011CSHoEeqs5C35K2UUqR7Fy'), 'request req_011CSHoEeqs5C35K2UUqR7Fy');
+});

@@ -205,6 +205,12 @@ export function safeDetail(text) {
     // tokens known by their prefix, however short
     .replace(/\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA)[A-Za-z0-9_-]{4,}/g, '[redacted]')
     .replace(/\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{12,}/g, '[redacted]')
+    // Standard base64 has '/' and '+' in it and may end in '='. The rule below
+    // stops at those, so it kept the tail of such a token, or all of it when no
+    // stretch between them was 32 long. A long run that has them is removed
+    // whole when it mixes upper case, lower case and digits, as base64 does; a
+    // lower-case URL path of the same length is not that and is kept.
+    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, (t) => (/[+/]/.test(t) && /[A-Z]/.test(t) && /[a-z]/.test(t) && /\d/.test(t) ? '[redacted]' : t))
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted]')
     .slice(0, 200);
 }
