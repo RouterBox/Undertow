@@ -3,6 +3,7 @@
 
 import { resolveModel } from '../llm.js';
 import neo4j from 'neo4j-driver';
+import { createHash } from 'crypto';
 import { lexicalSearch } from './lexical.js';
 import { nsPredicate, livePredicate, vectorTopK } from '../namespaces.js';
 import { parseCuratedSelection, formatCuratedBlock, MAX_CURATED_PICKS } from './curated.js';
@@ -107,12 +108,15 @@ Return ONLY JSON, using the candidate numbers from the list:
 Return {"selected": [], "topics_detected": []} when nothing is genuinely worth surfacing.`;
 
 // --- Query cache (deduplicates retries) ---
-const queryCache = new Map(); // key: prompt hash → { result, timestamp }
+const queryCache = new Map(); // key: hash of scope and prompt → { result, timestamp }
 const QUERY_CACHE_TTL_MS = 60_000; // 60 seconds
 
-function getQueryCacheKey(prompt, cwd) {
-  // Simple hash: first 200 chars of prompt + cwd
-  return `${(cwd || '').substring(0, 50)}::${prompt.substring(0, 200)}`;
+// The cache answers a retry of the same request, and nothing else: the key is
+// a hash of the whole scope (session, folder, namespace) and the whole prompt.
+// A cached answer holds another request's flashes, so it must never be given
+// to a different session or namespace, or to a prompt that only starts the same.
+function getQueryCacheKey(prompt, scope) {
+  return createHash('sha256').update(JSON.stringify([scope, prompt])).digest('hex');
 }
 
 function getCachedQuery(prompt, cwd) {
@@ -197,7 +201,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
   // Sticky on the session so later turns without the field stay in-world.
   const ns = req_body.namespace ?? session.namespace ?? null;
   if (ns) session.namespace = ns;
-  const cacheScope = `${cwd || ''}::${ns || ''}`;
+  const cacheScope = [session_id || 'default', cwd || '', ns || ''];
 
   // Check cache first — same prompt within 60s gets the same response (handles retry storms)
   const cached = getCachedQuery(prompt, cacheScope);
