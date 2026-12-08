@@ -133,6 +133,10 @@ export { recomputeGDS, GDS_NODE_QUERY, GDS_REL_QUERY };
 //     pruneMinDismissed times
 //   - never pursued (a chase or a used/useful verdict counts as a pursuit)
 //   - created, and last refreshed, more than pruneMinAge days ago
+//   - last shown to a session more than pruneMinAge days ago (last_shown_at,
+//     stamped by Impulse with the times_surfaced count; a neuron without the
+//     stamp was last shown before the stamp existed). A showing is judged only
+//     when its turn ends, so one that was just shown may still be pursued.
 //   - no other neuron links to it, and it links to fewer than 3
 //   - it is not the current version of a corrected fact (no SUPERSEDES edge)
 //
@@ -177,6 +181,7 @@ async function pruneUnused({ runCypher, ns = null, daemonConfig = {}, log = () =
     AND n.times_dismissed >= $minDismissed
     AND n.created_at < datetime() - duration({days: $minAge})
     AND coalesce(n.last_surfaced, n.created_at) < datetime() - duration({days: $minAge})
+    AND (n.last_shown_at IS NULL OR n.last_shown_at < datetime() - duration({days: $minAge}))
     AND NOT ()-[:SYNAPSE]->(n)
     AND NOT (n)-[:SUPERSEDES]->()
     AND size([(n)-[:SYNAPSE]->() | 1]) < 3

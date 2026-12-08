@@ -133,13 +133,21 @@ function setCachedQuery(prompt, cwd, result) {
 // times_surfaced +1 for each neuron actually injected into the agent's context.
 // Matched by name within the namespace, as Dreamer does. Not awaited: the hook
 // response must not wait on a counter. Errors are logged, never thrown.
+//
+// last_shown_at records when. A showing is judged (pursued or dismissed) only
+// at the end of its turn, so between the two the counter says "shown once
+// more" with no verdict yet; Spider's prune reads last_shown_at to leave a
+// neuron alone while that is open. It is a separate property from
+// last_surfaced on purpose: retrieval reads last_surfaced as freshness, and
+// being shown must not make a neuron look used.
 function markSurfaced({ runCypher, names, ns, log }) {
   if (!names.length) return;
   runCypher(`
       UNWIND $names AS name
       MATCH (n:Neuron {name: name})
       WHERE ${nsPredicate('n')}
-      SET n.times_surfaced = coalesce(n.times_surfaced, 0) + 1
+      SET n.times_surfaced = coalesce(n.times_surfaced, 0) + 1,
+          n.last_shown_at = datetime()
     `, { names, ns }).catch(e => log('error', 'warn', e.message));
 }
 
