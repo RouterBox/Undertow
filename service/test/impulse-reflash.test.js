@@ -55,7 +55,7 @@ test('a neuron shown to a session is suppressed on the next hook query within th
   assert.equal(line[2], 'reflash suppressed: 2 candidate(s) already shown to session s1abcdef within 6h');
 });
 
-test('a haiku-mode entry (sourceNeurons only, no flashNeurons) suppresses nothing', async () => {
+test('an entry without flashNeurons (a flash that did not name its candidates) suppresses nothing', async () => {
   const s = newSession();
   s.pendingFlashes.push({ turn: Date.now() - 60_000, flashes: ['free text'], sourceNeurons: ['A', 'B'], neuronDomains: {}, neuronDaemons: {} });
   const out = await query(s, ['A', 'B']);

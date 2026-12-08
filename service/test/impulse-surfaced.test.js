@@ -10,11 +10,11 @@ const SURFACED_RE = /times_surfaced = coalesce\(n\.times_surfaced, 0\) \+ 1/;
 
 let promptSeq = 0;
 
-// `candidates` come back from the keyword search; every other read returns nothing.
-function harness({ candidates, flashMode, haikuText, namespace, failSurfacedWrite }) {
+// `candidates` (names, or {name, uid}) come back from the keyword search; every other
+// read returns nothing. Pass `session` to run a second query on the same session.
+function harness({ candidates, flashMode, haikuText, namespace, failSurfacedWrite, session = { activeTopics: [], pendingFlashes: [] } }) {
   const calls = [];
   const logs = [];
-  const session = { activeTopics: [], pendingFlashes: [] };
   const deps = {
     // A distinct prompt per run keeps the module-level query cache out of the way.
     req_body: { prompt: `kettle thermostat tuning question number ${++promptSeq}`, session_id: 's1', ...(namespace ? { namespace } : {}) },
@@ -22,7 +22,10 @@ function harness({ candidates, flashMode, haikuText, namespace, failSurfacedWrit
     runCypher: async (q, p) => {
       calls.push({ q, p });
       if (SURFACED_RE.test(q) && failSurfacedWrite) throw new Error('neo4j down');
-      if (/'keyword' AS daemon/.test(q)) return candidates.map((name, i) => ({ name, flash: `flash ${name}`, type: 'fact', score: 1 - i * 0.01, daemon: 'keyword' }));
+      if (/'keyword' AS daemon/.test(q)) return candidates.map((c, i) => {
+        const { name, uid } = typeof c === 'string' ? { name: c } : c;
+        return { name, uid, flash: `flash ${name}`, type: 'fact', score: 1 - i * 0.01, daemon: 'keyword' };
+      });
       return [];
     },
     callAnthropic: async () => ({ response: { content: [{ text: haikuText }] } }),
@@ -74,66 +77,138 @@ test('curated: nothing selected => no push and no increment', async () => {
   assert.equal(h.surfaced().length, 0);
 });
 
-test('haiku: counts only the candidates the model says its flashes draw on', async () => {
-  const flashed = harness({ candidates: ['A', 'B', 'C'], flashMode: 'haiku', haikuText: JSON.stringify({ flashes: ['~ something about C'], used: [3], topics_detected: [] }) });
-  await handleQuery(flashed.deps);
-  assert.equal(flashed.surfaced().length, 1);
-  assert.deepEqual(flashed.surfaced()[0].p.names, ['C'], 'A and B were candidates only: never shown, never counted');
-  const entry = flashed.session.pendingFlashes[0];
-  assert.deepEqual(entry.shownNeurons, ['C']);
-  assert.deepEqual(entry.sourceNeurons, ['A', 'B', 'C'], 'every candidate the model was given');
-  assert.deepEqual(entry.flashes, ['~ something about C']);
+// The model's reply in haiku / both mode: each flash names the candidates it draws on.
+const reply = (flashes) => JSON.stringify({ flashes, topics_detected: [] });
 
-  const silent = harness({ candidates: ['A', 'B', 'C'], flashMode: 'haiku', haikuText: JSON.stringify({ flashes: [], used: [1], topics_detected: [] }) });
-  await handleQuery(silent.deps);
-  assert.equal(silent.surfaced().length, 0);
-  assert.equal(silent.session.pendingFlashes.length, 0);
+test('haiku: each flash records the candidates it draws on, and only those are counted', async () => {
+  const h = harness({ candidates: ['A', 'B', 'C', 'D'], flashMode: 'haiku', haikuText: reply([
+    { text: '~ something about C', from: [3] },
+    { text: '~ A and D together', from: [1, 4] }
+  ]) });
+  const out = await handleQuery(h.deps);
+
+  assert.equal(h.session.pendingFlashes.length, 1);
+  const entry = h.session.pendingFlashes[0];
+  // The shape raw and curated use: flashes[i] is the line flashNeurons[i] was shown in.
+  assert.deepEqual(entry.flashNeurons, ['C', 'A', 'D']);
+  assert.deepEqual(entry.flashes, ['~ something about C', '~ A and D together', '~ A and D together']);
+  assert.deepEqual(entry.flashUids, []);
+  assert.deepEqual(entry.sourceNeurons, ['A', 'B', 'C', 'D'], 'every candidate the model was given');
+  assert.deepEqual(Object.keys(entry.neuronDomains), ['A', 'B', 'C', 'D']);
+
+  assert.equal(h.surfaced().length, 1);
+  assert.deepEqual(h.surfaced()[0].p.names, ['C', 'A', 'D'], 'B was a candidate only: never shown, never counted');
+  const block = out.responseJson.hookSpecificOutput.additionalContext;
+  assert.ok(block.includes('Haiku interpretation:\n~ something about C\n~ A and D together'), 'each flash is injected once, as text');
 });
 
-test('haiku: the candidates are numbered in the prompt, and the numbers in "used" refer to that list', async () => {
-  const h = harness({ candidates: ['A', 'B', 'C'], flashMode: 'haiku', haikuText: JSON.stringify({ flashes: ['~ x'], used: [2], topics_detected: [] }) });
+test('haiku: no flash => no entry and no increment', async () => {
+  const h = harness({ candidates: ['A', 'B', 'C'], flashMode: 'haiku', haikuText: reply([]) });
+  await handleQuery(h.deps);
+  assert.equal(h.surfaced().length, 0);
+  assert.equal(h.session.pendingFlashes.length, 0);
+});
+
+test('haiku: the candidates are numbered in the prompt, and the numbers in "from" refer to that list', async () => {
+  const h = harness({ candidates: ['A', 'B', 'C'], flashMode: 'haiku' });
   let userPrompt;
-  h.deps.callAnthropic = async (model, system, user) => { userPrompt = user; return { response: { content: [{ text: JSON.stringify({ flashes: ['~ x'], used: [2], topics_detected: [] }) }] } }; };
+  h.deps.callAnthropic = async (model, system, user) => { userPrompt = user; return { response: { content: [{ text: reply([{ text: '~ x', from: [2] }]) }] } }; };
   await handleQuery(h.deps);
   assert.match(userPrompt, /^1\. \[fact\] A: flash A$/m);
   assert.match(userPrompt, /^2\. \[fact\] B: flash B$/m);
-  assert.deepEqual(h.session.pendingFlashes[0].shownNeurons, ['B']);
+  assert.deepEqual(h.session.pendingFlashes[0].flashNeurons, ['B']);
 });
 
-test('haiku: numbers that are out of range, repeated or not integers are ignored', async () => {
-  const h = harness({ candidates: ['A', 'B'], flashMode: 'haiku', haikuText: JSON.stringify({ flashes: ['~ x'], used: [2, 2, 0, 9, 'B', 1.5, '1'], topics_detected: [] }) });
+test('haiku: numbers that are out of range, repeated or not whole numbers are ignored', async () => {
+  const h = harness({ candidates: ['A', 'B'], flashMode: 'haiku', haikuText: reply([{ text: '~ x', from: [2, 2, 0, 9, 'B', 1.5, true, null, '1'] }]) });
   await handleQuery(h.deps);
-  assert.deepEqual(h.session.pendingFlashes[0].shownNeurons, ['B', 'A']);
+  assert.deepEqual(h.session.pendingFlashes[0].flashNeurons, ['B', 'A']);
   assert.deepEqual(h.surfaced()[0].p.names, ['B', 'A']);
 });
 
-test('haiku: a flash with no usable "used" list counts nothing, and says so in the log', async () => {
-  const h = harness({ candidates: ['A', 'B'], flashMode: 'haiku', haikuText: JSON.stringify({ flashes: ['~ something'], topics_detected: [] }) });
+for (const [what, flash] of [
+  ['a bare string', '~ something'],
+  ['no "from"', { text: '~ something' }],
+  ['a "from" that is not a list', { text: '~ something', from: 'the second one' }],
+  ['a "from" with no usable number', { text: '~ something', from: [0, 7, 'x'] }]
+]) {
+  test(`haiku: a flash with ${what} is still injected, judged against every candidate, and counts nothing`, async () => {
+    const h = harness({ candidates: ['A', 'B'], flashMode: 'haiku', haikuText: reply([flash]) });
+    const out = await handleQuery(h.deps);
+    assert.ok(out.responseJson.hookSpecificOutput.additionalContext.includes('~ something'), 'the flash is still injected');
+    assert.equal(h.session.pendingFlashes.length, 1);
+    const entry = h.session.pendingFlashes[0];
+    assert.deepEqual(entry.flashes, ['~ something']);
+    assert.ok(!('flashNeurons' in entry), 'no per-flash record: a verdict goes to the candidates as a whole');
+    assert.deepEqual(entry.sourceNeurons, ['A', 'B']);
+    assert.equal(h.surfaced().length, 0, 'unknown sources are not counted');
+    assert.ok(h.logs.some(l => l[1] === 'warn' && /did not name their candidates/.test(l[2])));
+  });
+}
+
+test('haiku: one flash with its candidates and one without are recorded apart', async () => {
+  const h = harness({ candidates: ['A', 'B', 'C'], flashMode: 'haiku', haikuText: reply([{ text: '~ about B', from: [2] }, '~ unattributed']) });
   const out = await handleQuery(h.deps);
-  assert.equal(h.surfaced().length, 0, 'unknown sources are not counted');
-  assert.deepEqual(h.session.pendingFlashes[0].shownNeurons, []);
-  assert.deepEqual(h.session.pendingFlashes[0].sourceNeurons, ['A', 'B']);
-  assert.ok(out.responseJson.hookSpecificOutput.additionalContext.includes('~ something'), 'the flash is still injected');
-  assert.ok(h.logs.some(l => l[1] === 'warn' && /named no candidate/.test(l[2])));
+  const block = out.responseJson.hookSpecificOutput.additionalContext;
+  assert.ok(block.includes('~ about B') && block.includes('~ unattributed'));
+
+  const [loose, exact] = h.session.pendingFlashes;
+  assert.equal(h.session.pendingFlashes.length, 2);
+  assert.deepEqual(loose.flashes, ['~ unattributed']);
+  assert.ok(!('flashNeurons' in loose));
+  assert.deepEqual(loose.sourceNeurons, ['A', 'C'], 'B has its own flash, so it is not judged a second time here');
+  assert.deepEqual(exact.flashes, ['~ about B']);
+  assert.deepEqual(exact.flashNeurons, ['B']);
+  assert.deepEqual(exact.sourceNeurons, ['A', 'B', 'C']);
+  assert.equal(loose.turn, exact.turn);
+  assert.deepEqual(h.surfaced().map(c => c.p.names), [['B']]);
 });
 
-test('raw and curated entries carry shownNeurons too', async () => {
-  const raw = harness({ candidates: ['A', 'B'], flashMode: 'raw' });
-  await handleQuery(raw.deps);
-  assert.deepEqual(raw.session.pendingFlashes[0].shownNeurons, ['A', 'B']);
-
-  const curated = harness({ candidates: ['A', 'B', 'C'], flashMode: 'curated', haikuText: JSON.stringify({ selected: [{ n: 2, why: 'x' }], topics_detected: [] }) });
-  await handleQuery(curated.deps);
-  assert.deepEqual(curated.session.pendingFlashes[0].shownNeurons, ['B']);
+test('haiku: a flash entry that is not text is dropped', async () => {
+  const h = harness({ candidates: ['A', 'B'], flashMode: 'haiku', haikuText: reply([null, 7, { from: [1] }, { text: '  ', from: [1] }, { text: '~ about B', from: [2] }]) });
+  const out = await handleQuery(h.deps);
+  assert.deepEqual(h.session.pendingFlashes.map(e => e.flashNeurons), [['B']]);
+  assert.match(out.responseJson.hookSpecificOutput.additionalContext, /\(1 flashes from 2 candidates/);
 });
 
-test('both: with a flash, the raw neurons in the block and the cited candidates are shown', async () => {
+test('haiku: a neuron shown in a flash is not a candidate again within the window; the others are', async () => {
+  const session = { activeTopics: [], pendingFlashes: [] };
+  const first = harness({ session, candidates: ['A', { name: 'B', uid: 'u-b' }, 'C'], flashMode: 'haiku', haikuText: reply([{ text: '~ about A and B', from: [1, 2] }]) });
+  await handleQuery(first.deps);
+  assert.deepEqual(session.pendingFlashes[0].flashUids, ['u-b']);
+
+  const second = harness({ session, candidates: ['A', { name: 'B renamed', uid: 'u-b' }, 'C', 'D'], flashMode: 'haiku' });
+  let userPrompt;
+  second.deps.callAnthropic = async (model, system, user) => { userPrompt = user; return { response: { content: [{ text: reply([]) }] } }; };
+  await handleQuery(second.deps);
+  assert.match(userPrompt, /^1\. \[fact\] C: flash C$/m, 'C was a candidate last time but was not shown');
+  assert.match(userPrompt, /^2\. \[fact\] D: flash D$/m);
+  assert.doesNotMatch(userPrompt, /\] A:|\] B renamed:/, 'A (by name) and B (by uid) were shown and are left out');
+  assert.ok(second.logs.some(l => /^reflash suppressed: 2 candidate\(s\)/.test(l[2])));
+});
+
+test('haiku: a flash that did not name its candidates suppresses nothing', async () => {
+  const session = { activeTopics: [], pendingFlashes: [] };
+  await handleQuery(harness({ session, candidates: ['A', 'B'], flashMode: 'haiku', haikuText: reply(['~ unattributed']) }).deps);
+  const second = harness({ session, candidates: ['A', 'B'], flashMode: 'haiku' });
+  let userPrompt;
+  second.deps.callAnthropic = async (model, system, user) => { userPrompt = user; return { response: { content: [{ text: reply([]) }] } }; };
+  await handleQuery(second.deps);
+  assert.match(userPrompt, /\] A:/);
+  assert.match(userPrompt, /\] B:/);
+});
+
+test('both: the raw neurons in the block are rows of their own, beside the flash rows', async () => {
   const names = Array.from({ length: 10 }, (_, i) => `N${i + 1}`);
-  const h = harness({ candidates: names, flashMode: 'both', haikuText: JSON.stringify({ flashes: ['~ about N10'], used: [10], topics_detected: [] }) });
+  const h = harness({ candidates: names, flashMode: 'both', haikuText: reply([{ text: '~ about N2 and N10', from: [2, 10] }]) });
   await handleQuery(h.deps);
-  assert.deepEqual(h.surfaced()[0].p.names, [...names.slice(0, 8), 'N10']);
-  assert.deepEqual(h.session.pendingFlashes[0].shownNeurons, [...names.slice(0, 8), 'N10']);
-  assert.deepEqual(h.session.pendingFlashes[0].sourceNeurons, names);
+  assert.equal(h.session.pendingFlashes.length, 1);
+  const entry = h.session.pendingFlashes[0];
+  const rawOnly = names.slice(0, 8).filter(n => n !== 'N2');
+  assert.deepEqual(entry.flashNeurons, ['N2', 'N10', ...rawOnly], 'N2 is in a flash and in the block: one row, not two');
+  assert.deepEqual(entry.flashes, ['~ about N2 and N10', '~ about N2 and N10', ...rawOnly.map(n => `flash ${n}`)]);
+  assert.deepEqual(entry.sourceNeurons, names);
+  assert.deepEqual(h.surfaced().map(c => c.p.names), [['N2', 'N10', ...rawOnly]], 'N9 was neither in the block nor in a flash');
 });
 
 test('a failed increment is logged, not thrown, and the flash is still returned', async () => {
@@ -165,7 +240,7 @@ test('both: with no Haiku flash the raw neurons written into the block are still
   assert.ok(out.responseJson.hookSpecificOutput.additionalContext.includes('N1:'), 'raw neurons were injected');
   assert.equal(h.session.pendingFlashes.length, 1, 'the injection is recorded');
   const entry = h.session.pendingFlashes[0];
-  assert.deepEqual(entry.flashes, [], 'nothing to judge without a flash');
-  assert.deepEqual(entry.shownNeurons, names.slice(0, 8));
+  assert.deepEqual(entry.flashNeurons, names.slice(0, 8));
+  assert.deepEqual(entry.flashes, names.slice(0, 8).map(n => `flash ${n}`), 'each raw neuron with its own line, as raw mode records it');
   assert.deepEqual(entry.sourceNeurons, names.slice(0, 8), 'a neuron that was not shown cannot take feedback');
 });

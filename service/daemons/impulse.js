@@ -39,7 +39,7 @@ When you DO flash:
 2. CONTRADICTION CHECK: If a stored fact conflicts with what the prompt assumes, that's always worth flashing.
 3. Write concise flashes (1-2 sentences). Give just enough to decide whether to pursue.
 4. Maximum 2 flashes per prompt. One is usually enough. Zero is often best.
-5. The candidates are numbered. In "used", list the numbers of the candidates your flashes draw on, and no others.
+5. The candidates are numbered. For each flash, list in "from" the numbers of the candidates that flash draws on, and no others.
 
 SURFACE, DON'T COACH. A flash reports what is true or remembered — a fact, a prior decision, a connection, a contradiction. It is NOT advice about how the agent should behave. Never tell the agent what tone, voice, style, or persona to adopt. Never speculate about the agent's identity or the user's intent ("the user may be testing you", "answer this introspectively", "this is on-brand for your persona"). State the memory; let the agent (the ego) decide what to do with it. You are the Id — you surface material, you do not direct the response.
 
@@ -49,12 +49,11 @@ NO IDENTITY BLEED. Undertow's own nature (subconscious daemon, Freudian framing,
 
 Return JSON:
 {
-  "flashes": ["~ flash text 1"],
-  "used": [2],
+  "flashes": [{"text": "~ flash text 1", "from": [2]}],
   "topics_detected": ["topic1", "topic2"]
 }
 
-Return {"flashes": [], "used": [], "topics_detected": []} when nothing is genuinely worth surfacing.`;
+Return {"flashes": [], "topics_detected": []} when nothing is genuinely worth surfacing.`;
 
 // Curated mode: Haiku only SELECTS from a numbered list; the injected text is built
 // from the stored neurons themselves (no rewritten flash text).
@@ -466,9 +465,10 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
     const shownUids = new Set();
     for (const f of session.pendingFlashes) {
       if (f.turn < since || f.turn <= resetAt) continue;
-      // Only entries that name the neurons actually shown (raw, curated) count.
-      // A haiku/both entry has only sourceNeurons, every candidate, so it is
-      // not proof any one was shown: under-suppressing is the safe failure.
+      // flashNeurons names the neurons that were shown, in every flash mode.
+      // An entry without it (a flash whose candidates the model did not name)
+      // has only sourceNeurons, every candidate, which is not proof any one was
+      // shown: under-suppressing is the safe failure.
       for (const n of f.flashNeurons || []) shownNames.add(n);
       for (const u of f.flashUids || []) shownUids.add(u);
     }
@@ -532,8 +532,6 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
       flashes: shown.map(r => r.flash),
       flashNeurons: shown.map(r => r.name), // flashes[i] is flashNeurons[i]'s own line
       flashUids: shown.map(r => r.uid).filter(Boolean),
-      shownNeurons: shown.map(r => r.name), // whose content reached the session (set in every mode)
-      shownUids: shown.map(r => r.uid).filter(Boolean),
       sourceNeurons: shown.map(r => r.name),
       neuronDomains: shown.reduce((acc, r) => { acc[r.name] = r.inProject !== false; return acc; }, {}),
       neuronDaemons: shown.reduce((acc, r) => { acc[r.name] = r.daemon || 'impulse'; return acc; }, {})
@@ -606,8 +604,6 @@ Select the candidates worth surfacing (possibly none). Return JSON.`);
       flashes: picks.map((p) => `${p.name}: ${p.flash}`),
       flashNeurons: picks.map((p) => p.name), // flashes[i] is flashNeurons[i]'s own line
       flashUids: picks.map((p) => p.uid).filter(Boolean),
-      shownNeurons: picks.map((p) => p.name),
-      shownUids: picks.map((p) => p.uid).filter(Boolean),
       sourceNeurons: picks.map((p) => p.name),
       neuronDomains: picks.reduce((acc, r) => { acc[r.name] = r.inProject !== false; return acc; }, {}),
       neuronDaemons: picks.reduce((acc, r) => { acc[r.name] = r.daemon || 'impulse'; return acc; }, {})
@@ -654,41 +650,64 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
     session.activeTopics = [...new Set([...parsed.topics_detected, ...session.activeTopics])].slice(0, 10);
   }
 
-  // Whose content reached the session. A flash is free text, so the model is asked
-  // which numbered candidates its flashes draw on ("used"): a candidate it was
-  // given but did not use was not shown. "both" mode also writes the first 8
-  // candidates into the block as they are.
-  const cited = parsed.flashes.length
-    ? [...new Set((Array.isArray(parsed.used) ? parsed.used : []).map(Number))]
-        .filter(n => Number.isInteger(n) && n >= 1 && n <= unique.length)
-        .map(n => unique[n - 1])
-    : [];
-  const shown = [...new Set([...(flashMode === 'both' ? unique.slice(0, 8) : []), ...cited])];
-  if (parsed.flashes.length && cited.length === 0) {
-    log('query', 'warn', 'model named no candidate for its flashes: their source neurons are unknown, so none is counted as surfaced', { detail: responseText.substring(0, 400) });
-  }
+  // A flash is free text, so the model is asked which numbered candidates each
+  // flash draws on ("from"). A flash that comes back as a bare string, or with no
+  // usable number, is still injected: its candidates are just not known.
+  const flashes = parsed.flashes.map(f => {
+    if (typeof f === 'string') return { text: f, from: [] };
+    if (!f || typeof f.text !== 'string') return null;
+    const numbers = (Array.isArray(f.from) ? f.from : [])
+      .map(n => (typeof n === 'string' && /^\d+$/.test(n.trim()) ? Number(n) : n))
+      .filter(n => Number.isInteger(n) && n >= 1 && n <= unique.length);
+    return { text: f.text, from: [...new Set(numbers)].map(n => unique[n - 1]) };
+  }).filter(f => f && f.text.trim());
+  const flashTexts = flashes.map(f => f.text);
 
-  // Record the injection: for pursuit detection (with domain + daemon attribution)
-  // when there are flashes to judge, and for re-flash suppression either way.
-  //   sourceNeurons: every candidate the model was given (when it wrote no flash,
-  //                  just the neurons shown)
-  //   shownNeurons:  the neurons whose content reached the session
-  if (parsed.flashes.length || shown.length) {
-    const tracked = parsed.flashes.length ? unique : shown;
+  // What was shown, one row per neuron, as raw and curated record it: flashes[i]
+  // is the line flashNeurons[i] was shown in. A flash drawn from two candidates
+  // is two rows with the same text. "both" mode also writes the first 8
+  // candidates into the block as they are: each is a row with its own line,
+  // unless a flash already covers it.
+  const rows = flashes.flatMap(f => f.from.map(r => ({ text: f.text, r })));
+  if (flashMode === 'both') {
+    const covered = new Set(rows.map(row => row.r));
+    for (const r of unique.slice(0, 8)) if (!covered.has(r)) rows.push({ text: r.flash, r });
+  }
+  const shown = [...new Set(rows.map(row => row.r))];
+  const unmapped = flashes.filter(f => f.from.length === 0).map(f => f.text);
+
+  // Record the injection, for pursuit detection (with domain + daemon attribution)
+  // and re-flash suppression. sourceNeurons is every candidate the model was given
+  // (explicit feedback can name any of them); with no flash, just the neurons shown.
+  const attribution = (list) => ({
+    neuronDomains: list.reduce((acc, r) => { acc[r.name] = r.inProject !== false; return acc; }, {}),
+    neuronDaemons: list.reduce((acc, r) => { acc[r.name] = r.daemon || 'impulse'; return acc; }, {})
+  });
+  const turn = Date.now();
+  if (unmapped.length) {
+    // No per-flash record: the entry has no flashNeurons, so a verdict on one of
+    // these flashes goes to the candidates as a whole, as it did before flashes
+    // named their candidates. Neurons with a row of their own are left out, so
+    // none is judged twice. Nothing is counted as surfaced or suppressed for it.
+    const rest = unique.filter(r => !shown.includes(r));
+    log('query', 'warn', `${unmapped.length} flash(es) did not name their candidates: judged against every candidate, none counted as surfaced`, { detail: responseText.substring(0, 400) });
+    session.pendingFlashes.push({ turn, flashes: unmapped, sourceNeurons: rest.map(r => r.name), ...attribution(rest) });
+  }
+  if (rows.length) {
+    const tracked = flashes.length ? unique : shown;
     session.pendingFlashes.push({
-      turn: Date.now(),
-      flashes: parsed.flashes,
-      shownNeurons: shown.map(r => r.name),
-      shownUids: shown.map(r => r.uid).filter(Boolean),
+      turn,
+      flashes: rows.map(row => row.text),
+      flashNeurons: rows.map(row => row.r.name), // flashes[i] is the line flashNeurons[i] was shown in
+      flashUids: shown.map(r => r.uid).filter(Boolean),
       sourceNeurons: tracked.map(r => r.name),
-      neuronDomains: tracked.reduce((acc, r) => { acc[r.name] = r.inProject !== false; return acc; }, {}),
-      neuronDaemons: tracked.reduce((acc, r) => { acc[r.name] = r.daemon || 'impulse'; return acc; }, {})
+      ...attribution(tracked)
     });
     markSurfaced({ runCypher, names: shown.map(r => r.name), ns, log });
   }
 
   const elapsed = Date.now() - startTime;
-  const flashCount = parsed.flashes?.length || 0;
+  const flashCount = flashTexts.length;
 
   log('query', 'info', `completed in ${elapsed}ms`, {
     detail: `${flashCount} flashes, ${unique.length} candidates`,
@@ -710,7 +729,7 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
 
     // Haiku's interpreted flashes (haiku or both mode)
     if (flashCount > 0) {
-      flashBlock += `\nHaiku interpretation:\n${parsed.flashes.join('\n')}`;
+      flashBlock += `\nHaiku interpretation:\n${flashTexts.join('\n')}`;
     }
 
     // Raw neuron data for Opus (both mode only) — includes handles for graph exploration
@@ -720,7 +739,7 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
     }
 
     log('query', 'info', 'flashes injected', {
-      detail: parsed.flashes.join(' | ')
+      detail: flashTexts.join(' | ')
     });
     log('injection', 'info', 'CONTEXT INJECTED', { detail: flashBlock });
 
