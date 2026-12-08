@@ -14,9 +14,6 @@ const CACHE_MS = 60_000;
 const RETRY_MS = 5_000; // a refresh in which a roster did not answer is retried sooner
 
 let cache = null; // { key, at, ids: Map<sessionId, label>, complete }
-// The name each roster entry gave its session, whatever the entry's kind. Read
-// by rosterName only: a name never makes a session an agent session.
-let names = new Map();
 // The last answer each roster gave (key: kinds + url). When a refresh fails,
 // its last good list still counts: a session a launcher listed a minute ago is
 // still that launcher's while the launcher restarts.
@@ -41,7 +38,6 @@ async function fetchRoster(url, kinds, fetchImpl) {
     for (const e of entries) {
       const id = e?.sessionId ?? e?.session_id;
       if (typeof id !== 'string' || !id) continue;
-      if (typeof e.name === 'string' && e.name) names.set(id, e.name);
       if (e.kind !== undefined && !kinds.includes(e.kind)) continue;
       ids.set(id, typeof e.name === 'string' && e.name ? e.name : 'roster');
     }
@@ -82,18 +78,8 @@ export async function lookupAgent(sessionId, { urls = [], kinds = ['spawned'], f
   return { status: cache.complete ? 'not-listed' : 'unknown' };
 }
 
-/**
- * The name a roster gave this session at the last lookup, for an entry of any
- * kind; null when none did. Says what a session is called, never what it is:
- * lookupAgent alone decides whether a session is an agent session.
- */
-export function rosterName(sessionId) {
-  return names.get(sessionId) || null;
-}
-
 /** Test hook: forget the cached roster (and, unless told to keep them, the last good lists). */
 export function resetRosterCache({ keepLastGood = false } = {}) {
   cache = null;
-  names = new Map();
   if (!keepLastGood) lastGood.clear();
 }
