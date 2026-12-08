@@ -1,5 +1,6 @@
-// scripts/pre-push-guard.sh: the push guard reads what the pushed commits add
-// (lines, messages, identity, paths) and refuses the push on a hit.
+// scripts/pre-push-guard.sh: the push guard reads what the pushed commits and
+// annotated tags add (lines, messages, identity, paths, binary files) and
+// refuses the push on a hit.
 // Each test builds its own git repository under os.tmpdir() and runs the script
 // there the way git runs a pre-push hook, with an empty git configuration. The
 // real repository, its hooks and its configuration are never touched.
@@ -21,6 +22,7 @@ const ZERO = '0'.repeat(40);
 const NOREPLY = 'tester@users.noreply.github.com';
 const PUBLIC_URL = 'https://example.invalid/public.git';
 const PRIVATE_URL = 'https://example.invalid/private.git';
+const OTHER_URL = 'https://example.invalid/other.git';
 
 // Without a POSIX shell on PATH (plain cmd.exe) the script cannot run at all.
 const skip = spawnSync('sh', ['-c', 'exit 0']).status === 0 ? false : 'no sh on PATH';
@@ -81,11 +83,11 @@ function commit(r, files, { message = 'a change', extraEnv, remove = [] } = {}) 
 const short = (r, sha) => git(r.dir, ['rev-parse', '--short', sha]);
 
 // Runs the guard as git would for `git push <remote> <to>`, the remote ref being at `from`.
-function guard(r, { from = r.base, to, remote = 'origin', url = PUBLIC_URL, extraEnv } = {}) {
+function guard(r, { from = r.base, to, remote = 'origin', url = PUBLIC_URL, ref = 'refs/heads/work', extraEnv } = {}) {
   const tip = to || git(r.dir, ['rev-parse', 'HEAD']);
   const out = spawnSync('sh', [GUARD, remote, url], {
     cwd: r.dir, env: env(extraEnv), encoding: 'utf8',
-    input: `refs/heads/work ${tip} refs/heads/work ${from}\n`
+    input: `${ref} ${tip} ${ref} ${from}\n`
   });
   return { status: out.status, err: out.stderr };
 }
@@ -116,7 +118,13 @@ test('a path under a user folder in an added line is refused, with commit, file,
     userPath('', 'c', 'Users', 'someone', 'x'),
     userPath('', 'home', 'someone', 'x'),
     userPath('', 'Users', 'someone', 'x'),
-    'C-' + '-Users-someone-project'
+    'C-' + '-Users-someone-project',
+    // Lower-cased Windows spellings, as tools that normalise paths write them.
+    winPath('/').toLowerCase(), winPath('\\').toLowerCase(), winPath('\\\\').toLowerCase(),
+    userPath('', 'c', 'users', 'someone', 'x'),
+    userPath('', 'mnt', 'c', 'users', 'someone', 'x'),
+    'D:' + '/USERS/someone/x',
+    'c-' + '-users-someone-project'
   ];
   const r = repo();
   let from = r.base;
@@ -129,6 +137,98 @@ test('a path under a user folder in an added line is refused, with commit, file,
     from = sha;
   }
 });
+
+test('without a drive, only the macOS and Linux spellings of a user folder are refused', { skip }, () => {
+  const r = repo();
+  commit(r, { 'api.md': [
+    'GET ' + userPath('', 'users', '42', 'orders'),
+    'GET ' + userPath('', 'api', 'users', 'someone'),
+    'see https://example.com' + userPath('', 'c', 'users', 'someone'),
+    'the ' + userPath('', 'Home', 'index') + ' page'
+  ].join('\n') + '\n' });
+  const out = guard(r);
+  assert.equal(out.status, 0, out.err);
+});
+
+// Each added secret shape: a value that is refused and near misses that are not.
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const SECRET_SHAPES = {
+  'AWS access key id': {
+    hit: ['AK' + 'IA' + 'ABCDEFGH12345678', 'AS' + 'IA' + 'ABCDEFGH12345678'],
+    miss: ['AK' + 'IA' + 'ABCDEFGH1234', 'AK' + 'IA' + 'abcdefgh12345678', 'XAK' + 'IA' + 'ABCDEFGH12345678', 'AK' + 'IA' + 'ABCDEFGH12345678ABCD']
+  },
+  'JSON Web Token': {
+    hit: [[b64({ alg: 'HS256', typ: 'JWT' }), b64({ sub: 'service', role: 'admin' }), 'c2lnbmF0dXJl' + 'x'.repeat(20)].join('.')],
+    miss: [b64({ alg: 'HS256', typ: 'JWT' }), b64({ alg: 'HS256', typ: 'JWT' }) + '.payload.signature', 'ey' + 'J.ey' + 'J.sig']
+  },
+  'workspace token': {
+    hit: ['xox' + 'e-' + '1234567890-abc', 'xox' + 'o-' + '1234567890-abc'],
+    miss: ['xox' + 'b-' + 'short', 'xox' + '-1234567890-abc']
+  },
+  'sk- key with a known infix': {
+    hit: ['sk-' + 'proj-' + 'a1B2_c3-'.repeat(5), 'sk-' + 'or-v1-' + 'a1b2c3d4'.repeat(8)],
+    miss: ['sk-' + 'proj-' + '...', 'sk-' + 'proj-' + 'YOUR_KEY_HERE', 'OPENAI_API_KEY=sk-' + 'proj-' + '<key>']
+  },
+  'bare sk- key': {
+    hit: ['sk-' + 'a1B2c3D4'.repeat(6)],
+    miss: ['sk-' + 'a1B2c3D4'.repeat(3), 'ta' + 'sk-' + 'a1B2c3D4'.repeat(6), 'sk-' + 'spinner-fading-circle-animation-delay-keyframes']
+  },
+  'sk_ or rk_ key': {
+    hit: ['sk_' + 'live_' + 'a1B2c3D4'.repeat(3), 'rk_' + 'test_' + 'a1B2c3D4'.repeat(3)],
+    miss: ['sk_' + 'live_' + '...', 'sk_' + 'live_' + 'YOUR_KEY', 'ta' + 'sk_' + 'live_' + 'a1B2c3D4'.repeat(3), 'sk_' + 'prod_' + 'a1B2c3D4'.repeat(3)]
+  },
+  'pplx- key': {
+    hit: ['pp' + 'lx-' + 'a1b2c3d4'.repeat(6)],
+    miss: ['pp' + 'lx-' + '...', 'pp' + 'lx-' + 'a1b2c3d4']
+  },
+  'more GitHub token prefixes': {
+    hit: ['gh' + 'o_' + 'a1'.repeat(18), 'gh' + 's_' + 'a1'.repeat(18)],
+    miss: ['gh' + 'o_' + 'short', 'gh' + 'x_' + 'a1'.repeat(18)]
+  },
+  'PEM private key of any kind': {
+    hit: ['-----BEGIN ' + 'PRIVATE KEY-----', '-----BEGIN ' + 'EC PRIVATE KEY-----', '-----BEGIN ' + 'ENCRYPTED PRIVATE KEY-----'],
+    miss: ['-----BEGIN ' + 'PUBLIC KEY-----', '-----BEGIN ' + 'CERTIFICATE-----']
+  },
+  'database URL with a password': {
+    hit: [
+      'postgres' + '://app:' + 'Tr0ub4dor3' + '@db.internal:5432/app',
+      'mongodb+srv' + '://svc:' + 'q9w8e7r6' + '@cluster0.example.net/x',
+      'redis' + '://:' + 'q9w8e7r6' + '@cache:6379/0',
+      'neo4j+s' + '://neo4j:' + 'q9w8e7r6' + '@graph.example.net'
+    ],
+    miss: [
+      'postgres' + '://app:' + '${DB_PASS}' + '@db:5432/app',
+      'postgres' + '://app:' + '<password>' + '@db:5432/app',
+      'postgres' + '://user:' + 'password' + '@localhost/app',
+      'postgres' + '://postgres:' + 'postgres' + '@localhost:5432/test',
+      'postgresql' + '://localhost:5432/app',
+      'redis' + '://localhost:6379/0 (ask ops@example.net)',
+      'bolt' + '://localhost:7687',
+      'https' + '://app:' + 'Tr0ub4dor3' + '.example.net/'
+    ]
+  }
+};
+
+for (const [shape, { hit, miss }] of Object.entries(SECRET_SHAPES)) {
+  test(`secret shape, ${shape}: refused`, { skip }, () => {
+    const r = repo();
+    let from = r.base;
+    for (const text of hit) {
+      const sha = commit(r, { 'config.txt': `value = ${text}\n` });
+      const out = guard(r, { from });
+      assert.equal(out.status, 1, `not refused: ${text}`);
+      assert.ok(out.err.includes(`${short(r, sha)} config.txt:1: secret shape: `), out.err);
+      from = sha;
+    }
+  });
+
+  test(`secret shape, ${shape}: near misses pass`, { skip }, () => {
+    const r = repo();
+    commit(r, { 'config.txt': miss.map(m => `value = ${m}`).join('\n') + '\n' });
+    const out = guard(r);
+    assert.equal(out.status, 0, out.err);
+  });
+}
 
 test('other built-in shapes in added lines are refused', { skip }, () => {
   const cases = {
@@ -192,16 +292,37 @@ test('a private path is refused: exact path, or anything under a directory line'
   assert.equal(guard(r, { from: near }).status, 0);
 });
 
-test('an author or committer e-mail that is not a GitHub no-reply address is refused', { skip }, () => {
-  const personal = ['someone', 'example.com'].join('@');
+test('no e-mail address is refused unless the local private-emails file lists it', { skip }, () => {
+  const work = ['someone', 'corp.example.com'].join('@');
+  const r = repo();
+  commit(r, { 'a.txt': 'fine\n' }, { extraEnv: { GIT_AUTHOR_EMAIL: work, GIT_COMMITTER_EMAIL: work } });
+  const out = guard(r);
+  assert.equal(out.status, 0, out.err);
+  assert.equal(out.err, '');
+});
+
+test('an author or committer e-mail that matches the local private-emails file is refused', { skip }, () => {
+  const personal = ['Someone', 'mail.example.org'].join('@');
   for (const [who, extraEnv] of [['author', { GIT_AUTHOR_EMAIL: personal }], ['committer', { GIT_COMMITTER_EMAIL: personal }]]) {
     const r = repo();
+    writeFileSync(join(r.hooks, 'private-emails'), '# personal addresses\r\n@MAIL\\.example\\.org$\r\n');
     const sha = commit(r, { 'a.txt': 'fine\n' }, { extraEnv });
     const out = guard(r);
     assert.equal(out.status, 1, who);
-    assert.ok(out.err.includes(`${short(r, sha)} ${who} e-mail is not a GitHub no-reply address: ${personal}`), out.err);
-    assert.equal(out.err.split('\n').filter(l => l.includes('e-mail is not')).length, 1, `only the ${who}`);
+    assert.ok(out.err.includes(`${short(r, sha)} ${who} e-mail matches the local private-emails list: ${personal}`), out.err);
+    assert.equal(out.err.split('\n').filter(l => l.includes('e-mail matches')).length, 1, `only the ${who}`);
+    assert.ok(!out.err.includes('@MAIL'), 'patterns are not printed');
   }
+
+  // An address the list does not match passes; a broken list refuses the push.
+  const r = repo();
+  writeFileSync(join(r.hooks, 'private-emails'), '@mail\\.example\\.org$\n');
+  commit(r, { 'a.txt': 'fine\n' }, { extraEnv: { GIT_AUTHOR_EMAIL: ['someone', 'corp.example.com'].join('@') } });
+  assert.equal(guard(r).status, 0);
+  writeFileSync(join(r.hooks, 'private-emails'), 'broken(\n');
+  const broken = guard(r);
+  assert.equal(broken.status, 1);
+  assert.match(broken.err, /push refused/);
 });
 
 test('a hit in a commit message is refused', { skip }, () => {
@@ -249,7 +370,7 @@ test('UNDERTOW_GUARD_ALLOW skips exactly the commits named by full hash', { skip
   assert.equal(guard(r, { extraEnv: { UNDERTOW_GUARD_ALLOW: `${sha}, ${second}` } }).status, 0);
 });
 
-test('a new ref is checked back to what the checked remotes already have', { skip }, () => {
+test('a new ref is checked back to what the remote being pushed to already has', { skip }, () => {
   const r = repo();
   git(r.dir, ['remote', 'add', 'origin', PUBLIC_URL]);
   git(r.dir, ['remote', 'add', 'vault', PRIVATE_URL]);
@@ -261,6 +382,11 @@ test('a new ref is checked back to what the checked remotes already have', { ski
 
   // Pushed by URL instead of by name: the same rule.
   assert.equal(guard(r, { from: ZERO, remote: PUBLIC_URL }).status, 0);
+
+  // Pushed to another URL, the same history is new there, whatever origin has.
+  out = guard(r, { from: ZERO, remote: OTHER_URL, url: OTHER_URL });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, old)} old.md:1:`), out.err);
 
   // A commit that only the private remote has is new to the public one.
   writeFileSync(join(r.hooks, 'private-remotes'), `# the private mirror\n${PRIVATE_URL}\n`);
@@ -324,12 +450,22 @@ test('install-hooks.sh installs the guard, keeps a previous hook aside, and git 
   assert.notEqual(refused.status, 0);
   assert.ok(refused.stderr.includes(`${short(r, sha)} notes.md:1: path under a user folder`), refused.stderr);
   assert.equal(git(bare, ['rev-parse', 'refs/heads/work']), git(r.dir, ['rev-parse', 'HEAD~1']), 'the remote did not move');
+
+  // Once the remote has that commit (a reviewed exception), a new branch on top
+  // of it is judged on its own commits: git hands the hook the remote's URL in
+  // the form `git remote get-url` prints, so the remote's tracking refs count.
+  const allowed = spawnSync('git', ['push', '-q', 'origin', 'HEAD:refs/heads/work'], { cwd: r.dir, env: env({ UNDERTOW_GUARD_ALLOW: sha }), encoding: 'utf8' });
+  assert.equal(allowed.status, 0, allowed.stderr);
+  commit(r, { 'more.md': 'clean\n' });
+  const fresh = push('HEAD:refs/heads/another');
+  assert.equal(fresh.status, 0, fresh.stderr);
 });
 
 // A bare remote with master and a feature branch. Upstream then gains a commit
-// that would be refused on its own (its author e-mail), made in another clone
-// and fetched here, and the feature branch is rebased onto it. `oldTip` is
-// where the remote's feature branch still is: the push is a forced update.
+// that would be refused on its own (a path under a user folder), made in
+// another clone and fetched here, and the feature branch is rebased onto it.
+// `oldTip` is where the remote's feature branch still is: the push is a forced
+// update. `url` is the remote's URL as git hands it to the hook.
 function rebasedFeature() {
   const r = repo();
   const bare = tempDir('remote');
@@ -343,33 +479,64 @@ function rebasedFeature() {
   const other = { dir: tempDir('other') };
   git(other.dir, ['clone', '-q', bare, '.']);
   git(other.dir, ['config', 'core.autocrlf', 'false']);
-  const upstream = commit(other, { 'upstream.md': 'upstream work\n' }, {
-    message: 'upstream work', extraEnv: { GIT_AUTHOR_EMAIL: ['someone', 'example.com'].join('@') }
-  });
+  const upstream = commit(other, { 'upstream.md': `upstream work in ${winPath('/')}\n` }, { message: 'upstream work' });
   git(other.dir, ['push', '-q', 'origin', 'HEAD:refs/heads/master']);
 
   git(r.dir, ['fetch', '-q', 'origin']);
   git(r.dir, ['rebase', '-q', 'origin/master']);
   assert.equal(git(r.dir, ['rev-parse', 'HEAD~1']), upstream, 'the feature commit now sits on the upstream commit');
   assert.equal(git(r.dir, ['rev-parse', 'refs/remotes/origin/feature']), oldTip);
-  return { r, oldTip, upstream };
+  return { r, oldTip, upstream, url: git(r.dir, ['remote', 'get-url', '--push', 'origin']) };
 }
 
 test('a rebased branch pushed again is judged on its own commits, not on the upstream ones it now sits on', { skip }, () => {
-  const { r, oldTip } = rebasedFeature();
-  const out = guard(r, { from: oldTip });
+  const { r, oldTip, url } = rebasedFeature();
+  const out = guard(r, { from: oldTip, url });
   assert.equal(out.status, 0, `the upstream commit is already on the remote and is not checked again: ${out.err}`);
   assert.equal(out.err, '');
 });
 
-test('a rebased branch with a problem in its own commit is refused, naming only that commit', { skip }, () => {
+test('a rebased branch pushed to another remote is judged on the upstream commits too', { skip }, () => {
   const { r, oldTip, upstream } = rebasedFeature();
+  git(r.dir, ['remote', 'add', 'mirror', OTHER_URL]);
+  const out = guard(r, { from: oldTip, remote: 'mirror', url: OTHER_URL });
+  assert.equal(out.status, 1, 'what origin has is new to the mirror');
+  assert.ok(out.err.includes(`${short(r, upstream)} upstream.md:1: path under a user folder`), out.err);
+});
+
+test('a commit that only another remote has is checked, whether or not that remote is listed as private', { skip }, () => {
+  for (const from of ['base', ZERO]) {
+    const r = repo();
+    git(r.dir, ['remote', 'add', 'origin', PUBLIC_URL]);
+    git(r.dir, ['remote', 'add', 'internal', OTHER_URL]);
+    const inner = commit(r, { 'i.md': `internal: ${winPath('/')}\n` });
+    git(r.dir, ['update-ref', 'refs/remotes/internal/main', inner]);
+    commit(r, { 'new.md': 'clean\n' });
+    const out = guard(r, { from: from === 'base' ? r.base : from });
+    assert.equal(out.status, 1, `not refused (remote ref at ${from})`);
+    assert.ok(out.err.includes(`${short(r, inner)} i.md:1:`), out.err);
+  }
+});
+
+test('tracking refs of a remote with separate fetch and push URLs excuse nothing', { skip }, () => {
+  const r = repo();
+  git(r.dir, ['remote', 'add', 'origin', OTHER_URL]);
+  git(r.dir, ['remote', 'set-url', '--push', 'origin', PUBLIC_URL]);
+  const fetched = commit(r, { 'u.md': `fetched: ${winPath('/')}\n` });
+  git(r.dir, ['update-ref', 'refs/remotes/origin/main', fetched]);
+  commit(r, { 'new.md': 'clean\n' });
+  const out = guard(r, { from: ZERO });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, fetched)} u.md:1:`), out.err);
+});
+
+test('a rebased branch with a problem in its own commit is refused, naming only that commit', { skip }, () => {
+  const { r, oldTip, upstream, url } = rebasedFeature();
   const own = commit(r, { 'notes.md': `see ${winPath('/')}\n` });
-  const out = guard(r, { from: oldTip });
+  const out = guard(r, { from: oldTip, url });
   assert.equal(out.status, 1);
   assert.ok(out.err.includes(`${short(r, own)} notes.md:1: path under a user folder`), out.err);
   assert.ok(!out.err.includes(short(r, upstream)), `the upstream commit is not named: ${out.err}`);
-  assert.ok(!out.err.includes('e-mail is not'), out.err);
 });
 
 test('on an existing ref, a commit that only a private remote has is still checked', { skip }, () => {
@@ -396,4 +563,91 @@ test('an existing ref whose remote commit is not in the local repository is refu
   assert.match(out.err, /cannot list the commits of refs\/heads\/work since the remote's deadbeef.* \(fetch first\?\)/);
   assert.match(out.err, /push refused/);
   assert.deepEqual(readdirSync(SCRATCH), []);
+});
+
+test('a private pattern is matched against the path of every changed file, once, binary files included', { skip }, () => {
+  const r = repo();
+  writeFileSync(join(r.hooks, 'private-patterns'), 'zebra[- ]?project\n');
+  const bin = commit(r, { 'art/ZebraProject-logo.bin': Buffer.from([0, 1, 2, 0, 255, 10, 0]) });
+  let out = guard(r);
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, bin)} art/ZebraProject-logo.bin (file path): private pattern: ZebraProject`), out.err);
+
+  const text = commit(r, { 'zebra-project-notes.txt': 'one\ntwo\nthree\n' });
+  out = guard(r, { from: bin });
+  assert.equal(out.status, 1);
+  assert.equal(out.err.split('\n').filter(l => l.includes('private pattern')).length, 1, `one hit for the path, not one per line: ${out.err}`);
+  assert.ok(out.err.includes(`${short(r, text)} zebra-project-notes.txt (file path): private pattern: zebra-project`), out.err);
+
+  // Deleting the files does not name their paths again.
+  commit(r, {}, { remove: ['art/ZebraProject-logo.bin', 'zebra-project-notes.txt'], message: 'remove them' });
+  assert.equal(guard(r, { from: text }).status, 0);
+});
+
+test('content git does not diff as text is read: binary files, UTF-16 text, files with the -diff attribute', { skip }, () => {
+  const home = userPath('', 'home', 'someone', 'work');
+  const cases = {
+    'blob.bin': Buffer.concat([Buffer.from([0, 159, 146, 150, 0]), Buffer.from(`\nroot=${home}\n`), Buffer.from([0, 255])]),
+    'notes-utf16.txt': Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`root=${home}\r\n`, 'utf16le')]),
+    'data.dat': `root=${home}\n`
+  };
+  const r = repo();
+  let from = commit(r, { '.gitattributes': '*.dat -diff\n' });
+  for (const [name, content] of Object.entries(cases)) {
+    const sha = commit(r, { [name]: content });
+    const out = guard(r, { from });
+    assert.equal(out.status, 1, `not refused: ${name}`);
+    assert.ok(out.err.includes(`${short(r, sha)} ${name} (binary file): path under a user folder: `), out.err);
+    assert.ok(out.err.includes('someone'), out.err);
+    from = sha;
+  }
+
+  // A clean binary file passes, also next to a text file in the same commit.
+  commit(r, { 'clean.bin': Buffer.from([0, 1, 2, 3, 0, 10, 13, 0]), 'clean.txt': 'fine\n' });
+  const out = guard(r, { from });
+  assert.equal(out.status, 0, out.err);
+});
+
+test('a merge is searched for the binary files it changes itself, not for the ones it merges', { skip }, () => {
+  const r = repo();
+  const main = git(r.dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  git(r.dir, ['checkout', '-q', '-b', 'side']);
+  const side = commit(r, { 'side.bin': Buffer.concat([Buffer.from([0]), Buffer.from(userPath('', 'home', 'someone', 'x'))]) });
+  git(r.dir, ['checkout', '-q', main]);
+  const mainTip = commit(r, { 'main.txt': 'main\n' });
+  git(r.dir, ['merge', '-q', '--no-ff', '--no-commit', 'side']);
+  const merge = commit(r, { 'merge.bin': Buffer.concat([Buffer.from([0]), Buffer.from(userPath('', 'home', 'someone', 'y'))]) }, { message: 'merge side' });
+  const out = guard(r, { from: mainTip, extraEnv: { UNDERTOW_GUARD_ALLOW: side } });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${short(r, merge)} merge.bin (binary file): path under a user folder`), out.err);
+  assert.ok(!out.err.includes('side.bin'), `side.bin is not reported against the merge: ${out.err}`);
+});
+
+test('the message and tagger of an annotated tag are read', { skip }, () => {
+  const r = repo();
+  const id = randomUUID();
+  const tagger = ['Someone', 'mail.example.org'].join('@');
+  git(r.dir, ['tag', '-a', 'v1', '-m', `Release one\n\nBuilt in session ${id}.`], { GIT_COMMITTER_EMAIL: tagger });
+  const tag = git(r.dir, ['rev-parse', 'refs/tags/v1']);
+  const push = (extra = {}) => guard(r, { from: ZERO, to: tag, ref: 'refs/tags/v1', ...extra });
+
+  let out = push();
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`tag v1 (tag message):3: UUID-shaped id: ${id}`), out.err);
+  assert.ok(!out.err.includes('e-mail'), out.err);
+
+  writeFileSync(join(r.hooks, 'private-emails'), '@mail\\.example\\.org$\n');
+  out = push();
+  assert.ok(out.err.includes(`tag v1 tagger e-mail matches the local private-emails list: ${tagger}`), out.err);
+
+  // The reviewed exception names the tag object by its full hash.
+  out = push({ extraEnv: { UNDERTOW_GUARD_ALLOW: tag } });
+  assert.equal(out.status, 0, out.err);
+  assert.match(out.err, /tag object .* not checked: listed in UNDERTOW_GUARD_ALLOW/);
+
+  // A clean annotated tag and a lightweight tag pass.
+  git(r.dir, ['tag', '-a', 'v2', '-m', 'Release two']);
+  assert.equal(guard(r, { from: ZERO, to: git(r.dir, ['rev-parse', 'refs/tags/v2']), ref: 'refs/tags/v2' }).status, 0);
+  git(r.dir, ['tag', 'light']);
+  assert.equal(guard(r, { from: ZERO, to: git(r.dir, ['rev-parse', 'refs/tags/light']), ref: 'refs/tags/light' }).status, 0);
 });
