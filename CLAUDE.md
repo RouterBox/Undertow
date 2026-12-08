@@ -34,7 +34,7 @@ Hooks (settings.json) → Undertow Service (localhost:3030) → Haiku/Sonnet →
 - **Undertow service** is a Node.js/Express HTTP server in `service/` (paths in this file are relative to the repo root).
 - **Hooks** in `~/.claude/settings.json` — UserPromptSubmit, SessionStart, PostToolUse, Stop, PostCompact.
 - **Daemons** are pluggable modules in `service/daemons/`, configured via `service/daemon-config.json`.
-- **Vector search** via Gemini `gemini-embedding-001` (3072 dims, cosine similarity).
+- **Vector search** via Gemini `gemini-embedding-001` (3072 dims, cosine similarity), or an in-process local model with `EMBEDDINGS_PROVIDER=local`.
 
 ## Flash Modes
 
@@ -66,7 +66,7 @@ A habituated turn is a heartbeat, so no daemon takes a turn there. The Keeper re
 
 ## Domain Scoring
 
-The hook sends `cwd` (working directory). Undertow walks up to find `.git` and tags neurons by repo. Then:
+The hook sends `cwd` (working directory). That string, lowercased, is the project key: Undertow does not look at the filesystem or at git. Then:
 - **Same-project neurons** get 1.5x score boost
 - **Cross-project neurons** get 0.6x penalty
 - **Cross-project dismissals** are neutral — no penalty for being in the wrong domain
@@ -76,11 +76,11 @@ New neurons created during a session are auto-tagged with the session's project.
 ## Starting Undertow
 
 ```bash
-# 1. Start Docker Desktop (manually, Windows)
+# 1. Make sure Docker is running
 # 2. Start Neo4j
 docker start neo4j
 
-# 3. Start the service
+# 3. Start the service (start.sh also starts Neo4j when it is not running)
 bash start.sh
 
 # OR
@@ -93,7 +93,10 @@ Health check: `curl http://localhost:3030/health`
 
 | File | Purpose |
 |---|---|
-| `service/server.js` | Thin router (~1000 lines) |
+| `service/server.js` | HTTP routes and startup |
+| `service/daemons/keeper.js` | Session tiers and write gating (see `docs/KEEPER.md`) |
+| `service/mcp.js` | MCP endpoint (`/mcp`) |
+| `service/llm.js` | Model provider and model ids |
 | `service/daemons/wonder.js` | Proactive deep-thinking daemon |
 | `service/daemons/impulse.js` | Flash-crafting pipeline |
 | `service/daemons/gobble.js` | Memory ingestion |
@@ -103,7 +106,7 @@ Health check: `curl http://localhost:3030/health`
 | `service/daemons/janitor.js` | Content cleanup |
 | `service/daemons/tapestry.js` | Obsidian vault projection |
 | `service/daemon-config.json` | Daemon toggles + config |
-| `service/embeddings.js` | Gemini embedding helper |
+| `service/embeddings.js` | Embedding helper (Gemini or local) |
 | `service/backfill-embeddings.js` | Embedding backfill script |
 | `service/ingest-history.js` | Historical JSONL ingestion |
 | `service/flash-monitor.js` | Live terminal monitor |
@@ -117,7 +120,7 @@ Health check: `curl http://localhost:3030/health`
 - **Browser:** http://localhost:7474
 - **Bolt:** bolt://localhost:7687
 - **Auth:** `$NEO4J_USER` (default `neo4j`) / `$NEO4J_PASS` (the value you set in `service/.env`)
-- **Vector index:** `neuron_embedding`, 3072 dims, cosine similarity
+- **Vector index:** `neuron_embedding`, cosine similarity, 3072 dims with Gemini (384 with the default local model)
 
 ## Endpoints
 
@@ -202,9 +205,9 @@ Ingestion and summarize prompts enforce this. Neurons without substantive bodies
 
 - **M0-M3:** COMPLETE — Infrastructure, service, flash injection, ingestion
 - **M4:** COMPLETE — Decay, flow-state, stats, vector search, domain scoring, fair dismissals, edge saturation, consolidation windows, topology-aware decay, diversity enforcement, interference suppression, directional reinforcement, health metrics
-- **M5:** COMPLETE — Spider daemon, two-tier research (Brave + Perplexity), correction endpoint, contradiction detection, chase endpoint. Cross-agent: OpenClaw integration live via OpenClaw plugin.
+- **M5:** COMPLETE — Spider daemon, two-tier research (Brave + Perplexity), correction endpoint, contradiction detection, chase endpoint. Cross-agent: other clients can post to the same HTTP routes (`POST /undertow/external-ingest`, the hook routes, the MCP endpoint).
 - **M6:** BUILT — Historical ingestion script + cross-project file ingestion. JSONL session ingestion not yet run.
-- **M7:** COMPLETE — Tapestry generates Obsidian vault (388 pages, 11 clusters)
+- **M7:** COMPLETE — Tapestry generates an Obsidian vault (one page per neuron, cluster pages from communities)
 - **M8:** PARTIALLY BUILT — URL/file ingestors live. Scheduled crawler not yet built.
 
 **Architecture milestones:**
@@ -212,12 +215,13 @@ Ingestion and summarize prompts enforce this. Neurons without substantive bodies
 - Refactor: query/ingest/summarize extracted from server.js into daemon modules
 - Neuron quality standard enforced in prompts
 - UUID on every neuron
-- Git-based project tagging + bare project name support (OpenClaw sends "openclaw")
+- Project tagging by working directory + bare project name support (a client may send a plain name instead of a path)
 - Flash threshold raised (silence is accuracy)
 - Graph theory research applied (9 stability improvements)
 - Toggle persistence across restarts
-- Query cache (60s TTL) — deduplicates OpenClaw retry storms
+- Query cache (60s TTL) — deduplicates client retry storms
 - Wonder cross-instance isolation (sessionId/cwd validation)
 - Flash monitor midnight rotation bug fixed
-- Meet the Daemons character portraits via Leonardo.ai
-- OpenClaw integration: OpenClaw plugin with 5 hooks + 4 tools + skill file
+- Meet the Daemons character portraits
+- Keeper: session tiers, habituation, held insights from agent sessions
+- MCP endpoint at `/mcp`

@@ -1,6 +1,17 @@
 # The Keeper — Session Attachment & Memory Formation Gating
 
-**Status:** designed 2026-08-30; core built 2026-08-31 (`service/daemons/keeper.js` + server gating). Live behavior verified: one-shot sessions fast-pathed, a cwd rule (pattern `my-automation-worktrees`) → drone, human-cadence session promoted to conscious on prompt 3. Ledger persists to `service/keeper-ledger.json`; status at `GET /undertow/keeper`, manual override via `POST /undertow/keeper {session_id, tier}`. Observer writes quarantine via `namespace: 'quarantine'` (excluded from all recall paths). Agent sessions (built 2026-11-22, see "Agent sessions: held insights" below): Dreamer writes only durable kinds from them, into the same quarantine namespace, released on use. NOT yet done: retro-attach on promotion (Wonder catches up on the next Stop instead), and the machine-wide hooks remain **disabled** in `~/.claude/settings.json` — re-enabling them (from `settings.backupHooks.json`) is the deliberate final switch now that the Keeper makes it safe.
+**Status.** Built: the session ledger (`service/daemons/keeper.js`, persisted to
+`service/keeper-ledger.json`), tiers and cwd rules, earned promotion (by turns
+and by sustained tool use), habituation, the quarantine namespace for observer
+writes, and the agent-session rules (held insights, deliberate ingest, the `off`
+guard). `GET /undertow/keeper` shows the ledger and its counters;
+`POST /undertow/keeper {session_id, tier}` overrides a session's tier by hand.
+Not built: retro-attach on promotion (Wonder catches up on the next Stop
+instead), any automatic graduation, expiry or sweep of quarantined neurons, a
+tier panel on `/undertow/stats`, and a hook-side short-circuit. "Economics of
+the fast path", "Implementation sketch" and "Relationship to the wider roadmap"
+at the end are the original design notes, kept for the reasoning; where they
+differ from this paragraph, this paragraph describes the code.
 
 ## The problem, measured
 
@@ -13,8 +24,8 @@ A JSONL corpus audit, measured on one deployment in August 2026, showed what
 the machine's traffic actually is:
 
 - 3,223 sessions total; **2,836 (88%) have ≤2 prose turns** — headless `claude -p`
-  automation (737 from one scheduler alone, hundreds more from worker-agent
-  worktrees and a chat-bot gateway).
+  automation (a job scheduler, worker agents in temporary checkouts, a chat
+  gateway).
 - **39 sessions (1.2%) are real human conversations** (≥5 turns).
 
 Globally hooked, the subconscious spends ~9/10 of its energy on robots. The cost
@@ -25,8 +36,8 @@ is not just tokens:
    involuntary read path: bad flashes waste a prompt, bad neurons persist.
 2. **Wasted injection** — flashes into headless prompts have no human reader, and
    injected context perturbs agents that are supposed to be deterministic.
-3. **Domain-score pollution** — dozens of ephemeral worktree cwds masquerade as
-   projects.
+3. **Domain-score pollution** — dozens of temporary checkout directories
+   masquerade as projects.
 4. **Latency tax** on every automated pipeline tick.
 
 ## The frame
@@ -43,10 +54,8 @@ The governing principle: **the subconscious attends to persons, not processes.**
 A body does not attach consciousness to every reflex. Attachment must be earned
 or declared — never assumed.
 
-The corpus audit and the ingestion plan's 5-turn filter already discovered the
-key signal: **sustained conversational turn-taking is the cheap, reliable tell
-that a human is present.** The Keeper is the runtime twin of that ingest-time
-filter.
+The corpus audit points at the key signal: **sustained conversational
+turn-taking is the cheap, reliable tell that a human is present.**
 
 ## Design: three independent mechanisms
 
@@ -64,7 +73,7 @@ Every session gets a tier in a lightweight **session ledger** kept by the servic
 | `drone` | Ordinary automation (scheduler ticks, worker agents, fan-out subagents) | ❌ | ❌ | ✅ read; a deliberate `undertow_ingest` writes live (see "Deliberate and involuntary writes") |
 | `off` | Explicitly excluded | ❌ | ❌ | ❌ |
 
-**`off` excludes a place entirely, hooks and MCP tools alike.** A cwd rule with
+**`off` excludes a folder entirely, hooks and MCP tools alike.** A cwd rule with
 tier `off` (`cwdRules: [{ "pattern": "some-folder", "tier": "off" }]`) is how a
 deployment keeps a whole folder out of Undertow: a second person's workspace, a
 client project. The five hook routes return nothing for such a session, and one
@@ -93,16 +102,20 @@ or to run a separate Undertow instance for them.
 
 1. **Explicit contract** — `undertow_tier` in the hook payload, declared as
    `UNDERTOW_TIER=conscious|observer|drone|off` in the *client's* environment.
-   Env vars inherit to child processes, so one line in each launcher we own
-   (a scheduler's worker spawns, a gateway's `claude` subprocesses, cron
-   definitions) declares its entire process tree. We own ~all of today's 88%,
-   so the explicit contract alone covers nearly everything. The principle:
-   automation declares itself.
+   Env vars inherit to child processes, so one line in each program that
+   starts automated sessions (a scheduler's worker spawns, a gateway's `claude`
+   subprocesses, cron definitions) declares its entire process tree. A
+   deployment usually owns most of its automation, so the explicit contract
+   alone covers nearly everything. The principle: automation declares itself.
+   The service itself reads only the `undertow_tier` field of the request
+   body; `UNDERTOW_TIER` is the suggested name for the variable a client reads
+   to fill that field in.
 
    **Scope caveat:** the tier travels in the request body, and the service is a
    separate process — a client-side env var only reaches it if the client puts
-   it in the payload. The OpenClaw plugin does; **stock Claude Code hooks
-   cannot**, so for hook-only users this mechanism is unreachable. For them the
+   it in the payload. A client that builds its own request body can; **stock
+   Claude Code HTTP hooks cannot**, so for hook-only users this mechanism is
+   unreachable. For them the
    service reads `UNDERTOW_DEFAULT_TIER` from *its own* environment as the tier
    for sessions that declare nothing (applied at ledger-entry creation only —
    it never overrides an earned or declared tier).
@@ -122,8 +135,8 @@ Undeclared sessions start as candidates and **earn** `conscious`:
   there, paste-storms don't look human), the session is promoted to `conscious`.
 - **Agentic promotion (second path):** deep agentic work is one substantial
   prompt followed by hours of tool use — it never accumulates prose turns, so
-  prompt count alone silently starves real humans (2026-09-08 downstream
-  report: 6 days, 125 gated events, zero promotions). A candidate with ≥1 real
+  prompt count alone silently starves real humans (one install saw 125 gated
+  events in six days and not one promotion). A candidate with ≥1 real
   prompt, sustained tool volume (default 150 PostToolUse events), and a
   long-lived session (default ≥1 h) is promoted too. One-shots and heartbeat
   ticks are short-lived and never reach both thresholds; tool events also
@@ -153,22 +166,24 @@ Independent of tiering, the write path gets a constitutional rule: **only
 
 - Every neuron records `origin_session`, `origin_tier` (feeds the planned
   Source/`DERIVED_FROM` provenance model). *Built so far:* the insights Dreamer
-  writes record `origin_session` and `origin_kind` (`agent` or `human`);
-  Gobble's neurons do not yet.
-- Writes from `observer`/`drone` sessions land in **quarantine** — a namespace
-  (or `tier: T4_quarantine`) that is excluded from flash recall. Quarantined
-  neurons that later prove useful (pursued via voluntary queries, or promoted by
-  Janitor review) graduate to the live graph; the rest decay and are swept.
+  writes record `origin_session` and `origin_kind` (`agent`, `human` or
+  `unknown`); Gobble's neurons do not yet, and `origin_tier` is not recorded.
+- Involuntary writes from `observer` sessions land in **quarantine** — a
+  namespace that is excluded from flash recall (`drone` sessions write nothing
+  involuntarily). The design intent is that quarantined neurons that later
+  prove useful graduate to the live graph and the rest decay and are swept.
+  *Built so far:* a human session can release a held neuron by using it (see
+  "Release" below); there is no Janitor review and no sweep.
 - Consequence: a misclassified session **cannot poison recall**. Worst case it
   stages junk that dies quietly. This bounds the blast radius of every detection
   failure.
 
 ### 4. Habituation (turn-level gating inside conscious sessions)
 
-Added 2026-08-31 after live observation: session tiers catch robot *sessions*,
-but a conscious session running a babysit loop (long-poll re-arms, heartbeat
-ticks, backstop wakeups) still emits machine-like *turns* — each one burning a
-Haiku call and inflating surface counts on the same few neurons.
+Session tiers catch automated *sessions*, but a conscious session that runs a
+polling loop (waiting on a background task, periodic status checks, timer
+wakeups) still emits machine-like *turns* — each one burning a Haiku call and
+inflating surface counts on the same few neurons.
 
 The fix is the neurological one: **habituation** — the subconscious stops
 reacting to a repeated stimulus. The Keeper fingerprints each prompt
@@ -177,8 +192,8 @@ per-session cache. A prompt near-identical to one seen within
 `habituationHours` (default 6) is fast-pathed: no embedding, no Haiku, no
 promotion credit — but the session stays alive in the ledger. The first
 occurrence of any prompt shape flashes normally; only the repeats go silent.
-Verified live: "task b3dzfglw4 completed" flashed, "task bqyh0yi1q completed"
-2 seconds later was habituated at zero cost.
+For example, "task 4821 completed" flashes, and "task 4822 completed" two
+seconds later is habituated at zero cost.
 
 **A habituated turn is a heartbeat, so no daemon takes a turn there.** The Keeper
 also remembers *why* a session's latest prompt was habituated (`repeat` for a
@@ -191,8 +206,8 @@ parallel turns in one session share it (last prompt wins).
 
 ### 5. Agent sessions: held insights
 
-Added 2026-11-22 after an audit of 53 insights Dreamer wrote in one day: all 53
-came from agent sessions (long-running agents promoted to `conscious` by tool
+Added after an audit, on one deployment, of the 53 insights Dreamer wrote in
+one day: all 53 came from agent sessions (long-running agents promoted to `conscious` by tool
 volume), none from a person. About half were status or chatter, ten were
 already false within a day, two credited the wrong actor, and one of the 53 was
 ever flashed. Tiers decide whether a session is attended to at all; this
@@ -212,18 +227,19 @@ prompts a few seconds apart look like a conversation whoever sends them.
    said. So an agent cannot declare itself human. The cost: a person who works
    in a listed directory is treated as an agent there (their insights are held
    under the durable-kinds rule) until the directory is taken off the list.
-2. **A launcher's roster lists the session id.** A launcher that starts agent
-   sessions publishes a URL returning JSON with the sessions it runs:
-   `{"contexts": [...]}`, `{"sessions": [...]}` or a bare array, each entry
-   with a string `sessionId` (or `session_id`) and optionally `name` and
-   `kind`. An entry that has a `kind` counts only when it is one of
+2. **A roster lists the session id.** A roster is a URL that returns, as
+   JSON, the agent sessions that are running now. Whatever program starts
+   your agent sessions (an orchestrator, a job runner, a CI system) can
+   publish one; Undertow only reads it. The body is `{"sessions": [...]}`,
+   `{"contexts": [...]}` or a bare array, each entry with a string `sessionId`
+   (or `session_id`) and optionally `name` and `kind`. An entry that has a `kind` counts only when it is one of
    `agentRosterKinds`. The Keeper asks at Stop, after the hook response has
    been sent, and before deciding a release; each roster gets 1.5 seconds and
    the combined answer is cached for 60 (5 when a roster did not answer). A
    hit is remembered in the ledger (`keeper.markAgent` sets `agentFlag`), so a
    later roster outage does not un-flag the session. A roster that does not
    answer keeps counting with the last list it gave, so a session it listed a
-   minute ago is still an agent while the launcher restarts.
+   minute ago is still an agent while the program behind the roster restarts.
 3. **Its cwd contains an entry of `agentCwdPatterns`** (case-insensitive
    substrings). This is for an agent that is on no roster.
 
@@ -275,8 +291,8 @@ human.** `agentInsights` is the off switch for this whole mechanism: `false`
 described below; `true` summarizes an agent session like a person's, as
 before this mechanism existed.
 
-**Known gap.** A session that has not yet registered with its launcher is not
-on the roster for its first moments; a turn that ends in that window, while
+**Known gap.** A session that the program behind a roster has not listed yet
+is not on the roster for its first moments; a turn that ends in that window, while
 the roster answers, is summarized as a person's would be.
 
 A call from the `undertow_query` MCP tool is a deliberate request, not a
@@ -325,7 +341,7 @@ kinds of write, and only one of them is gated.
   written to the live graph (or to the namespace the client declares; it is
   never forced into `quarantine`).
 
-An ingest is deliberate when it is a tool call, by the same test the off-place
+An ingest is deliberate when it is a tool call, by the same test the `off`
 guard uses (`toolCall` in `keeper.js`): the request carries `via: "mcp"` (the
 built-in `/mcp` endpoint marks every call) or a non-empty `caller_cwd` (the
 folder a standalone MCP server reports). Nothing else makes it deliberate: not
@@ -349,7 +365,7 @@ A deliberate ingest:
 - **is tagged with a project** like any other neuron: the project the session
   is already known to work in, otherwise the folder the caller reported
   (`caller_cwd`, or `cwd`), otherwise `general`.
-- **is still refused from an excluded place.** Tier `off` (a session or a
+- **is still refused from an excluded folder.** Tier `off` (a session or a
   folder) is refused by `offPlaceGuard` before the route runs.
 - is logged once when accepted, with the first 8 characters of the session id
   and the tool name, no content.
@@ -423,7 +439,7 @@ with verdict `used` or `useful` and a `session_id`. All of these must hold:
   Keeper has seen a hook payload (one carrying `hook_event_name`) for it. An id
   made known by a bare POST does not qualify, and an `undertow_query` MCP call
   creates no entry at all;
-- **a launcher roster is configured, answers, and does not list the session.**
+- **a roster is configured, answers, and does not list the session.**
   The rosters are asked on every release, also for a session declared human:
   an agent a roster lists cannot release even before its first Stop, and when
   a roster does not answer every session is refused (try again);
@@ -461,7 +477,7 @@ an id of its own while the roster does not list it.
 looks up stays held; there is no expiry or sweep of old held neurons yet; two
 insights about the same event are not detected as duplicates; and train of
 thought is unchanged, so an agent session's topics and temporal edges still go
-to the live graph with no origin recorded (issues #20 and #21).
+to the live graph with no origin recorded.
 
 ### The voluntary path is how automation participates
 
@@ -478,8 +494,8 @@ shape:
   involuntary writes"). The memory-worthy output of automation is a *curated
   artifact*, not a transcript.
 
-This is the same insight as the ingestion plan: intelligence is ~3% of raw
-substrate. Don't ambient-ingest the 97%.
+Only a small part of a raw transcript is worth remembering. Don't
+ambient-ingest the rest.
 
 ## Economics of the fast path
 
@@ -499,19 +515,20 @@ Cost per excluded event must round to zero:
 
 | Failure | Outcome | Why it's acceptable |
 |---|---|---|
-| Human session never promotes (types 2 prompts, leaves) | No flashes that session | A 2-prompt session is below the "worth remembering" bar by our own filter decision |
+| Human session never promotes (types 2 prompts, leaves) | No flashes that session | A 2-prompt session is below the "worth remembering" bar by design |
 | Automation fakes conversational cadence | Gets flashes; its writes still quarantined until… it *is* behaving like a conversation | Mechanism 3 bounds the damage; explicit contract prevents it for owned automation |
-| Launcher forgets to declare tier | Behavioral gate still holds (one-shots never reach turn 3) | Defense in depth |
+| Automation forgets to declare its tier | Behavioral gate still holds (one-shots never reach turn 3) | Defense in depth |
 | Service down | Hooks already fail open/cheap (curl timeout) | Unchanged from today |
 
-## Implementation sketch (M9)
+## Implementation sketch
 
 1. Session ledger in the service + `keeper.js` daemon (assignment, promotion,
    expiry, stats). Config in `daemon-config.json` (N, cadence floor, TTL,
    default tier).
 2. Fast-path tier check at the top of query/ingest/summarize/session-start.
 3. `UNDERTOW_TIER` plumbed through hook scripts; one-line declarations added to
-   each launcher the deployment owns (scheduler spawns, gateway spawns, crons).
+   each program the deployment owns that starts sessions (scheduler spawns,
+   gateway spawns, crons).
 4. Quarantine namespace + provenance fields on ingest; Janitor learns to sweep
    expired quarantine; promotion path for pursued quarantined neurons.
 5. Retro-attach: promotion event triggers Wonder on transcript-so-far.
@@ -522,8 +539,6 @@ Order matters: **1–2 stop the bleeding** (robots go dark), 3 makes it explicit
 
 ## Relationship to the wider roadmap
 
-- The Keeper is the runtime half of the same insight as the JSONL ingestion
-  plan's 5-turn filter (ingest-time half). One principle, two enforcement points.
 - Quarantine + origin provenance is the first concrete piece of the
   Source/`DERIVED_FROM` metadata model planned for the knowledge-base
   generalization.

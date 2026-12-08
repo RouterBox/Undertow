@@ -53,7 +53,7 @@ And it holds its own on the filing-cabinet tests too: **74.2% on LoCoMo** under 
 | **Learning** | Static | Pursuit/dismissal feedback — useful memories get stronger, noise fades |
 | **Architecture** | Inside the agent | *Beneath* the agent — infrastructure, not a feature |
 | **Cross-session** | Reset or explicit export | Persistent graph, continuous across all sessions |
-| **Search** | Keyword / vector similarity | Semantic vector search (Gemini embeddings, 3072 dims) |
+| **Search** | Keyword / vector similarity | Semantic vector search (Gemini embeddings, 3072 dims, or a local model) |
 
 ---
 
@@ -104,7 +104,7 @@ Claude Code Hooks (settings.json)
     └── PostCompact ────────> POST /undertow/rehydrate ──> re-inject after compaction
 ```
 
-- **Neo4j** graph database runs locally in Docker. Your data stays on your machine.
+- **Neo4j** graph database runs locally in Docker. The graph stays on your machine; see [Installation](#installation) for what is sent to outside services.
 - **Undertow service** is a Node.js/Express HTTP server on localhost:3030 (loopback-only by default; see [Configuration](#configuration)).
 - **Hooks** are configured in Claude Code's `settings.json` — standard hook system, no patches.
 - **Models**: Haiku for fast operations (query, ingest), Sonnet for deeper analysis (summarize). Provider and model ids are configurable — see [Configuration](#configuration).
@@ -181,13 +181,14 @@ Then ask Claude Code to read `INSTALL.md` and follow the instructions. Claude wi
 4. **Start the service** on localhost:3030
 5. **Verify** that Neo4j is connected, hooks are firing, and flashes are being generated
 
-Your data lives in a Docker volume on your machine. Nothing is sent anywhere except Anthropic's API (for Haiku/Sonnet calls to evaluate memories). The graph database, the service, and all your memories are local.
+The graph database and the service run on your machine, and the graph lives in a Docker volume there. Text from your sessions leaves the machine only in calls to the services you configure: the LLM provider (Anthropic by default) for the Haiku/Sonnet calls that judge memories, Google's Gemini API for embeddings (unless you set `EMBEDDINGS_PROVIDER=local`), and Brave Search and Perplexity if you give Prowler their keys.
 
 **Requirements:**
 - Claude Code (with hooks support)
 - Docker
 - Node.js 18+
 - Anthropic API key (Haiku + Sonnet access)
+- Gemini API key for vector search, or `EMBEDDINGS_PROVIDER=local` (see [Local embeddings](#local-embeddings))
 
 **Contributing:** before you push, install the push guard with `sh scripts/install-hooks.sh`. It refuses a push that would publish machine paths, ids, secrets, a personal commit e-mail, or anything on your own private lists. See [docs/PUSH_GUARD.md](docs/PUSH_GUARD.md).
 
@@ -246,7 +247,9 @@ The service exposes its API as MCP tools over Streamable HTTP at `/mcp` — no s
 claude mcp add --transport http undertow http://127.0.0.1:3030/mcp
 ```
 
-Tools: `undertow_health_check`, `undertow_query`, `undertow_chase`, `undertow_stats`, `undertow_patterns`, `undertow_correct`, `undertow_ingest`, `undertow_spider`, `undertow_logs`, `undertow_neighbors`, `undertow_feedback`. Each returns the route's JSON plus `http_status`, flagged `isError` on non-2xx. Names and input schemas match the standalone `undertow-mcp` 1.1.0 stdio server, so it can replace it — except that the mutating tools are off by default (see `UNDERTOW_MCP_ALLOW_MUTATIONS` below).
+Twelve tools: `undertow_health_check`, `undertow_query`, `undertow_chase`, `undertow_stats`, `undertow_patterns`, `undertow_correct`, `undertow_ingest`, `undertow_spider`, `undertow_logs`, `undertow_neighbors`, `undertow_feedback`, `undertow_held`. Each returns the route's JSON plus `http_status`, flagged `isError` on non-2xx. The first eleven keep the names of the standalone `undertow-mcp` 1.1.0 stdio server, so this endpoint can replace it — except that the mutating tools are off by default (see `UNDERTOW_MCP_ALLOW_MUTATIONS` below). `undertow_held` lists the neurons held from agent sessions (see [docs/KEEPER.md](docs/KEEPER.md)).
+
+A Keeper cwd rule can only be applied to a tool call if the client says which folder its session runs in: add the request header `X-Undertow-Cwd: <folder>` to the MCP entry.
 
 ### Network and access
 
@@ -261,6 +264,33 @@ Hooks and tools on the same machine work unchanged with the loopback default. **
 ```bash
 claude mcp add --transport http undertow http://127.0.0.1:3030/mcp --header "Authorization: Bearer $UNDERTOW_API_TOKEN"
 ```
+
+### Service files
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `UNDERTOW_LOG_DIR` | `service/logs` | Directory for the daily log files (`undertow-YYYY-MM-DD.log`). The flash monitor reads the same variable. |
+| `UNDERTOW_KEEPER_LEDGER` | `service/keeper-ledger.json` | File the Keeper persists its session ledger to. |
+| `UNDERTOW_DEFAULT_TIER` | — | Tier (`conscious`, `observer`, `drone` or `off`) for a session that declares none and matches no cwd rule. Unset, such a session starts as a candidate and earns `conscious` by behaviour. See [docs/KEEPER.md](docs/KEEPER.md). |
+
+`npm test` points the first two at a temporary directory so a test run never writes into a live install; leave them unset in `service/.env` unless you want the files somewhere else.
+
+### Daemon settings
+
+`service/daemon-config.json` holds the per-daemon settings and is read when the service starts. The less obvious keys:
+
+| Setting | Default | Effect |
+|---|---|---|
+| `impulse.reflashWindowHours` | `6` | A neuron already injected into a session is not injected into that session again for this many hours (a compaction resets it). `0` turns the suppression off. An explicit `undertow_query` tool call is always answered in full. |
+| `spider.pruneEnabled` | `false` | `true` lets Spider **delete** neurons: up to 10 per run that are in `T3_archive`, were surfaced at least once and never pursued, score below `spider.pruneThreshold` (5), are older than `spider.pruneMinAge` days (30) and have fewer than 3 connections. Deletion is permanent; back up first ([backupAndRestoreDataGuide.md](backupAndRestoreDataGuide.md)). |
+| `spider.minIntervalSeconds` | `300` | Minimum pause between two Spider runs started by the Stop hook, per namespace. A run is also skipped while the previous one is still going. |
+| `janitor.minIntervalSeconds` | `300` | The same pause for Janitor. |
+| `prowler.maxDeepResearchPerSession` | `2` | How many topics Prowler may research with Perplexity in one session. |
+| `keeper.agentRosters` | `[]` | URLs that list the agent sessions running now. A listed session is treated as an agent session: what it writes is held, not live. |
+| `keeper.agentCwdPatterns` | `[]` | Case-insensitive substrings. A session whose working directory contains one is an agent session. |
+| `reservedNamespaces` (top level) | `[]` | Namespaces no client request may name; such a request is refused. |
+
+The three Keeper-related settings are explained in [docs/KEEPER.md](docs/KEEPER.md). `wonder.model` appears in the shipped file but is not read: Wonder uses `UNDERTOW_SUMMARIZE_MODEL`.
 
 ### Deployment-specific lists
 
@@ -283,7 +313,7 @@ These lists ship empty; fill them in for your own setup.
 
 **Core features live:**
 - Vector search via Gemini embeddings (3072 dims, cosine similarity)
-- Domain-scoped scoring with git-based project detection
+- Domain-scoped scoring by working directory (the session's `cwd` is the project key)
 - Fair dismissal scoring (cross-project neurons get neutral skip)
 - Agent-initiated correction + chase endpoints
 - Contradiction detection
@@ -293,7 +323,7 @@ These lists ship empty; fill them in for your own setup.
 - Neuron quality standard enforced in prompts
 - UUIDs on every neuron
 - Historical + URL + file ingestors
-- Flash modes (haiku/both/raw)
+- Flash modes (haiku/both/raw/curated)
 - Toggle persistence across restarts
 
 **In progress:**

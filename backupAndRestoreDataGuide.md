@@ -27,8 +27,9 @@ within the same major series.
 
 ## The Undertow-Data convention
 
-Personal graph data lives in a sibling repo named `Undertow-Data` (mirror of
-the engine repo `Undertow`). Recommended layout:
+A convention that works well: keep graph data in a separate repository next to
+this one, here called `Undertow-Data`. It is not shipped with Undertow; create
+it yourself. Suggested layout:
 
 ```
 Undertow-Data/
@@ -39,7 +40,7 @@ Undertow-Data/
 ├── exports/
 │   ├── undertow-YYYY-MM-DD.cypher  — timestamped snapshots
 │   └── undertow-latest.cypher       — copy of the most recent
-├── ingestion/                — JSONL session files staged for M6
+├── ingestion/                — JSONL session files staged for historical ingestion
 └── logs/                     — service log archive (optional)
 ```
 
@@ -61,7 +62,7 @@ container keeps running; the service keeps serving.
 bash export.sh
 ```
 
-The script runs:
+`export.sh` is a few lines you write yourself; its core is:
 
 ```bash
 NEO4J_USER="${NEO4J_USER:-neo4j}"
@@ -238,8 +239,9 @@ the container with that env var.
 ## When to back up
 
 - **Before any volume swap** (Path A or B) — non-negotiable.
+- **Before setting `spider.pruneEnabled` to `true`** — pruning deletes neurons for good.
 - **Before upgrading** Neo4j or APOC versions.
-- **Before running large bulk operations** (M6 historical ingestion, the
+- **Before running large bulk operations** (historical ingestion, the
   Janitor in non-dryRun mode, manual Cypher you're not confident in).
 - **On a regular cadence** if the graph is valuable. `export.sh` is
   cron-able.

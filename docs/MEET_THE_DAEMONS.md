@@ -74,7 +74,7 @@ Spider also computes the graph's vital signs -- PageRank for importance, between
 
 And when memories rot -- when a neuron has fully decayed, was never pursued, and connects to nothing important -- Spider eats it. The hungry spider prunes the dead wood so the living graph can grow.
 
-**Type:** Downstream | **Trigger:** Session end | **Prunes:** Yes (configurable)
+**Type:** Downstream | **Trigger:** Session end | **Prunes:** Only when `spider.pruneEnabled` is set (off by default)
 
 ---
 

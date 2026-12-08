@@ -33,9 +33,9 @@ test('mapCwdToProject: lowercases and trims', () => {
 test('mapCwdToProject: passes paths through verbatim — no folder extraction', () => {
   // The contract is: cwd IS the key. No regex, no alias, no github/ assumption.
   // Two different paths produce two different keys, even if they share a basename.
-  const a = mapCwdToProject('C:/Users/Alice/dev/auth-service');
+  const a = mapCwdToProject('C:/work/auth-service');
   const b = mapCwdToProject('D:/projects/auth-service');
-  assert.strictEqual(a, 'c:/users/alice/dev/auth-service');
+  assert.strictEqual(a, 'c:/work/auth-service');
   assert.strictEqual(b, 'd:/projects/auth-service');
   assert.notStrictEqual(a, b, 'distinct paths must produce distinct keys');
 });
@@ -61,20 +61,20 @@ test('isNeuronInProject: null projectTag returns true (no filter)', () => {
 });
 
 test('isNeuronInProject: same project returns true', () => {
-  assert.strictEqual(isNeuronInProject({ project: 'cardgame' }, 'cardgame'), true);
+  assert.strictEqual(isNeuronInProject({ project: 'inventory' }, 'inventory'), true);
 });
 
 test('isNeuronInProject: different project returns false (cross-domain)', () => {
-  assert.strictEqual(isNeuronInProject({ project: 'webshop' }, 'cardgame'), false);
+  assert.strictEqual(isNeuronInProject({ project: 'webshop' }, 'inventory'), false);
 });
 
 test('isNeuronInProject: general-tagged neurons always pass', () => {
   // "general" is the catch-all bucket — always relevant.
-  assert.strictEqual(isNeuronInProject({ project: 'general' }, 'cardgame'), true);
+  assert.strictEqual(isNeuronInProject({ project: 'general' }, 'inventory'), true);
   assert.strictEqual(isNeuronInProject({ project: 'general' }, 'webshop'), true);
 });
 
 test('isNeuronInProject: untagged neurons default to general (always pass)', () => {
-  assert.strictEqual(isNeuronInProject({}, 'cardgame'), true);
-  assert.strictEqual(isNeuronInProject({ project: undefined }, 'cardgame'), true);
+  assert.strictEqual(isNeuronInProject({}, 'inventory'), true);
+  assert.strictEqual(isNeuronInProject({ project: undefined }, 'inventory'), true);
 });

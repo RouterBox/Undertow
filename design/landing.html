@@ -1113,8 +1113,8 @@
         <p class="num">01 — The graph</p>
         <h3>One <em>Neo4j</em> container, doing two jobs at once.</h3>
         <p>
-          Neo4j Community Edition runs in Docker Desktop on your machine.
-          Free, local, no SaaS — your graph never leaves the box. One
+          Neo4j Community Edition runs in Docker on your machine.
+          Free, local, no SaaS — the graph itself stays on the box. One
           database covers both retrieval modes Undertow needs.
         </p>
         <p>
@@ -1126,8 +1126,9 @@
           obvious similarity, no direct link, no common tag.
         </p>
         <p>
-          <strong>Native vector index.</strong> Every neuron's flash summary
-          is embedded by Gemini and stored on the same node. Same database,
+          <strong>Native vector index.</strong> Every neuron's text is
+          embedded (by Gemini, or by a local model if you prefer) and
+          stored on the same node. Same database,
           two retrieval modalities — semantic similarity and graph
           traversal — running in parallel against one source of truth.
           Neither is sufficient on its own; together they cover both
@@ -1191,18 +1192,17 @@
           every flash decision got made.
         </p>
         <p>
-          The only outbound traffic is the model calls that judge your
-          memories — Haiku for retrieval, Sonnet for summarization —
-          calling Anthropic's API via your own API key. This is billed
-          <strong>separately from your Claude Code subscription</strong>.
-          Since April 2026, Anthropic subscription quotas cover only the
-          first-party surfaces (Claude Code CLI, <code>claude.ai</code>,
-          Desktop, Cowork); anything else that hits the API — Undertow's
-          daemon brain included — draws from your standard API billing.
-          Haiku does most of the work and it's cheap; expect roughly
-          $0.20–$0.60 of API usage per active session on top of whatever
-          your subscription covers. Nothing besides those judgment calls
-          phones home.
+          Outbound traffic is limited to the services you configure. The
+          model calls that judge your memories — Haiku for retrieval,
+          Sonnet for summarization — go to Anthropic's API with your own
+          API key, and are billed to that key,
+          <strong>separately from a Claude Code subscription</strong>.
+          Embeddings go to Google's Gemini API unless you switch to the
+          local model. Prowler's web research uses Brave Search and
+          Perplexity, and only if you give it their keys. Haiku does most
+          of the work; what it costs depends on how much you use your
+          agent, so watch your API usage for the first few days. Nothing
+          else phones home.
         </p>
       </div>
 
@@ -1290,15 +1290,15 @@
     <div class="grid" style="margin-top: 56px;">
       <p class="blurb">
         Undertow runs as a local Node service. Neo4j ships in a
-        Docker container. Your data never leaves the machine
-        except for the model calls that judge it. After install,
+        Docker container. The graph stays on your machine; only
+        the model and embedding calls that judge it go out. After install,
         the daemons take over and you stop thinking about memory.
       </p>
 <pre><span class="c"># 1. clone the repo</span>
 git clone https://github.com/RouterBox/Undertow
 
-<span class="c"># 2. start neo4j</span>
-docker start neo4j
+<span class="c"># 2. have docker running</span>
+docker --version
 
 <span class="c"># 3. let claude wire it up</span>
 $ claude

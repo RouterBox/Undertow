@@ -39,7 +39,7 @@ A neuron is a knowledge unit with substance, NOT a tag or label.
 - body: the MEAT — explanation, reasoning, context, details (2-5 sentences REQUIRED for create)
 
 BAD neuron: {"name": "Git commit pushed", "flash_summary": "Git commit pushed", "body": ""}
-GOOD neuron: {"name": "YourProject architecture", "flash_summary": "GUI, API, and MCP as three bidirectional interfaces to the same data", "body": "YourProject exposes every operation through three parallel doors. All three route through the same service layer and share authentication. The MCP layer is a thin protocol adapter translating JSON-RPC to REST calls."}
+GOOD neuron: {"name": "Order export design", "flash_summary": "CSV download, API, and webhook exports all read from one export queue", "body": "Order data leaves the system through three channels. All three read from the same export queue and share one permission check, so a field hidden in one is hidden in all. The webhook sender is a thin adapter that turns queue items into signed HTTP calls."}
 
 If you cannot write a meaningful body with real content, the event is NOT worth a neuron. Skip it.
 
