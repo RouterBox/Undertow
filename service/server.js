@@ -13,7 +13,7 @@ import { readFile, appendFile, mkdir } from 'fs/promises';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { basename as pathBasename } from 'path';
 import { randomUUID } from 'crypto';
-import { loadConfig, saveDaemonConfig, isDaemonEnabled, getDaemonConfig } from './daemons/loader.js';
+import { loadConfig, getConfigProblems, isDaemonEnabled, getDaemonConfig } from './daemons/loader.js';
 import spider from './daemons/spider.js';
 import prowler from './daemons/prowler.js';
 import tapestry from './daemons/tapestry.js';
@@ -27,6 +27,7 @@ import keeper, { offGuard, toolCall } from './daemons/keeper.js';
 import { createIngestRoute } from './ingest-route.js';
 import { createChaseRoute } from './chase-route.js';
 import { createFeedbackRoute } from './feedback-route.js';
+import { createDaemonConfigRoute } from './daemon-config-route.js';
 import { sanitizeNamespace, livePredicate, nsPredicate, setReservedNamespaces, reservedNamespaceGuard } from './namespaces.js';
 import { embeddingCoverage } from './embedding-coverage.js';
 import { supersedeNeuron } from './supersede.js';
@@ -1241,17 +1242,8 @@ app.get('/undertow/daemon-config', async (req, res) => {
 // POST /undertow/daemon-config/:daemon — Change settings of one daemon. Only the
 // keys sent are written, and only to this install's own file (daemon-config.json);
 // the shipped defaults file is never written.
-app.post('/undertow/daemon-config/:daemon', async (req, res) => {
-  try {
-    const daemonName = req.params.daemon;
-    const config = await saveDaemonConfig(daemonName, req.body);
-    log('config', 'info', `daemon config updated: ${daemonName}`, { detail: JSON.stringify(req.body) });
-    res.json({ status: 'ok', config: config.daemons[daemonName] });
-  } catch (e) {
-    log('config', 'error', e.message);
-    res.status(500).json({ error: e.message });
-  }
-});
+// A body that is not a JSON object is answered 400.
+app.post('/undertow/daemon-config/:daemon', createDaemonConfigRoute({ log: (...a) => log(...a) }));
 
 // GET /undertow/health — Graph health metrics (from GRAPH_THEORY.md research)
 app.get('/undertow/health', async (req, res) => {
@@ -1405,6 +1397,8 @@ const httpServer = app.listen(PORT, HOST, async () => {
   try {
     await runCypher('RETURN 1');
     const daemonCfg = await loadConfig();
+    // A config file that could not be used is said here, in the service log, at every start.
+    for (const p of getConfigProblems()) log('startup', p.level, p.message);
     keeper.init({ log, daemonConfig: daemonCfg.daemons?.keeper });
     await ensurePursuitDayConstraint({ runCypher, log });
     const enabledDaemons = Object.entries(daemonCfg.daemons || {})

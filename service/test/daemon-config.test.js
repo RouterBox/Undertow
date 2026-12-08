@@ -5,13 +5,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'fs';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 import keeper from '../daemons/keeper.js';
 import { resetRosterCache } from '../agent-roster.js';
-import { loadConfig, saveDaemonConfig, mergeConfig, getDaemonConfig, isDaemonEnabled, DEFAULT_CONFIG_PATH, LOCAL_CONFIG_PATH } from '../daemons/loader.js';
+import { loadConfig, saveDaemonConfig, mergeConfig, getDaemonConfig, isDaemonEnabled, getConfigProblems, BUILT_IN_DEFAULTS, DEFAULT_CONFIG_PATH, LOCAL_CONFIG_PATH } from '../daemons/loader.js';
+import { createDaemonConfigRoute } from '../daemon-config-route.js';
 
 const DEFAULTS = {
   daemons: {
@@ -164,4 +165,122 @@ test('the shipped defaults, as merged, leave agent sessions off and count every 
     resetRosterCache();
     keeper.init({ daemonConfig: {} });
   }
+});
+
+// Collect console.error lines while fn runs.
+async function errors(fn) {
+  const lines = [];
+  const orig = console.error;
+  console.error = (...a) => { lines.push(a.join(' ')); };
+  try { await fn(); } finally { console.error = orig; }
+  return lines;
+}
+
+test('saves that overlap are applied one after another: none is lost, and the file is replaced in one step', async () => {
+  const f = fixture();
+  try {
+    await Promise.all([
+      saveDaemonConfig('spider', { similarityThreshold: 0.7 }, f),
+      saveDaemonConfig('keeper', { promoteAfterTurns: 5 }, f),
+      saveDaemonConfig('gobble', { skipCommandPatterns: ['secret'] }, f),
+      saveDaemonConfig('spider', { maxNewEdgesPerRun: 10 }, f),
+    ]);
+    assert.deepEqual(JSON.parse(readFileSync(f.localPath, 'utf8')), {
+      daemons: {
+        spider: { similarityThreshold: 0.7, maxNewEdgesPerRun: 10 },
+        keeper: { promoteAfterTurns: 5 },
+        gobble: { skipCommandPatterns: ['secret'] },
+      },
+    });
+    assert.deepEqual(readdirSync(f.dir).sort(), ['daemon-config.default.json', 'daemon-config.json'], 'no temporary file is left behind');
+    // A save that fails does not block the ones after it.
+    await assert.rejects(() => saveDaemonConfig('spider', null, f));
+    writeFileSync(f.localPath, '{ broken');
+    await assert.rejects(() => saveDaemonConfig('spider', { enabled: false }, f), /not valid JSON/);
+    rmSync(f.localPath);
+    await saveDaemonConfig('spider', { enabled: false }, f);
+    assert.deepEqual(JSON.parse(readFileSync(f.localPath, 'utf8')), { daemons: { spider: { enabled: false } } });
+  } finally { f.done(); }
+});
+
+test('a defaults file that is missing or unreadable leaves every daemon on its built-in defaults, and says so as an error that names the file', async () => {
+  for (const damage of ['malformed', 'missing']) {
+    const f = fixture({ daemons: { keeper: { promoteAfterTurns: 5 } } });
+    try {
+      if (damage === 'malformed') writeFileSync(f.defaultPath, '{ "daemons": '); else rmSync(f.defaultPath);
+      const lines = await errors(() => loadConfig(f));
+      assert.equal(lines.length, 1, damage);
+      assert.ok(lines[0].includes(f.defaultPath), 'the line names the file');
+      assert.match(lines[0], /DAEMON DEFAULTS NOT LOADED/);
+      assert.match(lines[0], /Every daemon runs on the defaults in its own code/);
+      // What the line says is what happens: nothing is switched off by the damage.
+      for (const name of ['keeper', 'spider', 'impulse', 'wonder', 'prowler', 'janitor']) {
+        assert.equal(getDaemonConfig(name).enabled, true, `${damage}: ${name} still runs`);
+        assert.equal(isDaemonEnabled(name), true);
+      }
+      assert.equal(getDaemonConfig('vaultwatch').enabled, false, 'a daemon that ships switched off stays off');
+      assert.equal(getDaemonConfig('keeper').promoteAfterTurns, 5, 'the local settings still apply on top');
+      assert.equal(getDaemonConfig('spider').similarityThreshold, undefined, 'other keys come from the daemon\'s own code');
+      // Reported for the service log at every start, not only once on the console.
+      await loadConfig(f);
+      const problems = getConfigProblems();
+      assert.equal(problems.length, 1);
+      assert.equal(problems[0].level, 'error');
+      assert.ok(problems[0].message.includes(f.defaultPath));
+    } finally { f.done(); }
+  }
+  // A good load clears the report.
+  const ok = fixture();
+  try { await loadConfig(ok); assert.deepEqual(getConfigProblems(), []); } finally { ok.done(); }
+});
+
+test('the built-in defaults switch on the same daemons as the shipped file', () => {
+  const shipped = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, 'utf8'));
+  assert.deepEqual(Object.keys(BUILT_IN_DEFAULTS.daemons).sort(), Object.keys(shipped.daemons).sort());
+  for (const [name, block] of Object.entries(shipped.daemons)) {
+    assert.equal(BUILT_IN_DEFAULTS.daemons[name].enabled, block.enabled, name);
+  }
+});
+
+test('the merge is one level deep, and a block of the local file that is not an object is ignored with a warning', async () => {
+  const f = fixture({ daemons: { spider: 'off', keeper: { cwdRules: [{ pattern: 'ci', tier: 'drone' }] }, gobble: ['x'] }, global: 3 });
+  try {
+    const lines = await warnings(() => loadConfig(f));
+    assert.equal(lines.length, 3);
+    assert.ok(lines.some(l => /"daemons\.spider" in .* is not a JSON object: it is IGNORED/.test(l)));
+    assert.ok(lines.some(l => /"daemons\.gobble"/.test(l)));
+    assert.ok(lines.some(l => /"global" in /.test(l)));
+    assert.deepEqual(getConfigProblems().map(p => p.level), ['warn', 'warn', 'warn']);
+    assert.deepEqual(getDaemonConfig('spider'), DEFAULTS.daemons.spider, 'the defaults for that daemon apply');
+    assert.deepEqual(getDaemonConfig('keeper').cwdRules, [{ pattern: 'ci', tier: 'drone' }]);
+    // One level: a POST of a list replaces the list, it does not add to it.
+    await saveDaemonConfig('keeper', { cwdRules: [{ pattern: 'nightly', tier: 'off' }] }, f);
+    assert.deepEqual(getDaemonConfig('keeper').cwdRules, [{ pattern: 'nightly', tier: 'off' }]);
+  } finally { f.done(); }
+});
+
+test('POST daemon-config: a body that is not a JSON object is answered 400, a valid one is saved, a broken local file is a 500', async () => {
+  const f = fixture();
+  const logs = [];
+  const route = createDaemonConfigRoute({ log: (endpoint, level, message) => logs.push({ level, message }), paths: f });
+  const post = async (body) => {
+    const out = { status: 200, json: null };
+    const res = { status(code) { out.status = code; return res; }, json(payload) { out.json = payload; return res; } };
+    await route({ params: { daemon: 'spider' }, body }, res);
+    return out;
+  };
+  try {
+    for (const body of [['enabled'], 'enabled', 7, null, undefined]) {
+      const r = await post(body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.match(r.json.error, /must be a JSON object/);
+    }
+    assert.equal(existsSync(f.localPath), false, 'nothing was written');
+    assert.ok(logs.every(l => l.level === 'warn'));
+    const ok = await post({ similarityThreshold: 0.9 });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.json, { status: 'ok', config: { enabled: true, similarityThreshold: 0.9, maxNewEdgesPerRun: 50 } });
+    writeFileSync(f.localPath, '{ broken');
+    assert.equal((await post({ enabled: false })).status, 500);
+  } finally { f.done(); }
 });

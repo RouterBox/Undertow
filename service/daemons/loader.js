@@ -17,9 +17,19 @@
 // taken whole from the local file when it is there. A key that is in neither
 // file falls back to the default in the daemon's own code.
 //
+// The merge is ONE LEVEL deep. A value that is itself an object or a list
+// (keeper.cwdRules, gobble.skipCommandPatterns, ...) is replaced whole by the local
+// one, never merged into: to change one entry of a list, write the whole list.
+// The same goes for a POST: the keys sent replace those keys.
+//
+// If the defaults file is missing or unreadable, every daemon runs on the
+// defaults in its own code, switched on or off as BUILT_IN_DEFAULTS says, and
+// the problem is reported at every start (getConfigProblems). A block of the
+// local file that is not an object is ignored and reported the same way.
+//
 // UNDERTOW_DAEMON_CONFIG overrides the path of the local file.
 
-import { readFile, writeFile } from 'fs/promises';
+import { readFile, writeFile, rename, unlink } from 'fs/promises';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -31,15 +41,33 @@ export const DEFAULT_CONFIG_PATH = join(__dirname, '..', 'daemon-config.default.
 const IN_TEST_RUN = !!process.env.NODE_TEST_CONTEXT || process.execArgv.includes('--test');
 export const LOCAL_CONFIG_PATH = process.env.UNDERTOW_DAEMON_CONFIG || (IN_TEST_RUN ? null : join(__dirname, '..', 'daemon-config.json'));
 
-const EMPTY = Object.freeze({ daemons: {}, global: {} });
+// What applies when the defaults file cannot be read: which daemons run. Every
+// other setting then comes from the daemon's own code. Kept equal to the
+// `enabled` values of the shipped file (a test compares them).
+export const BUILT_IN_DEFAULTS = Object.freeze({
+  daemons: {
+    impulse: { enabled: true }, gobble: {}, spider: { enabled: true }, wonder: { enabled: true },
+    prowler: { enabled: true }, janitor: { enabled: true }, keeper: { enabled: true },
+    tapestry: { enabled: true }, vaultwatch: { enabled: false },
+  },
+  global: {},
+});
 
 let config = null;
-const warned = new Set(); // one warning per problem, not one per load
+// What is wrong with the files as last loaded: [{ level, message }].
+let problems = [];
+const warned = new Set(); // on the console: one line per problem per process, not one per load
 
-function warnOnce(key, message) {
-  if (warned.has(key)) return;
-  warned.add(key);
-  console.warn(`[undertow] ${message}`);
+function report(level, message) {
+  problems.push({ level, message });
+  if (warned.has(message)) return;
+  warned.add(message);
+  (level === 'error' ? console.error : console.warn)(`[undertow] ${message}`);
+}
+
+/** The problems found when the config was last loaded, for the service log at startup: [{ level: 'error' | 'warn', message }]. */
+export function getConfigProblems() {
+  return problems.map(p => ({ ...p }));
 }
 
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -80,21 +108,40 @@ export function mergeConfig(defaults, local) {
 }
 
 /**
- * Load and merge both files. A local file that cannot be parsed is not used
- * (the defaults apply) and is reported once on the console; it is never a
- * silent fall back to "every daemon unconfigured".
+ * Load and merge both files. A defaults file that cannot be read is replaced
+ * by BUILT_IN_DEFAULTS; a local file that cannot be parsed, or a block of it
+ * that is not an object, is not used. Each is reported on the console (once
+ * per process) and by getConfigProblems(); none is a silent fall back to
+ * "every daemon unconfigured".
  */
 export async function loadConfig({ defaultPath = DEFAULT_CONFIG_PATH, localPath = LOCAL_CONFIG_PATH } = {}) {
+  problems = [];
   const defaults = await readConfigFile(defaultPath);
   if (!defaults.found || defaults.error) {
-    warnOnce(`default:${defaultPath}`, `daemon defaults not loaded from ${defaultPath} (${defaults.error || 'file missing'}): daemons run on their built-in defaults`);
+    report('error', `DAEMON DEFAULTS NOT LOADED: ${defaultPath} ${defaults.error ? `could not be read (${defaults.error})` : 'is missing'}. Every daemon runs on the defaults in its own code until the file is restored (it is a tracked file: git checkout -- service/daemon-config.default.json)`);
   }
   const local = await readConfigFile(localPath);
   if (local.error) {
-    warnOnce(`local:${localPath}`, `local daemon settings in ${localPath} are not valid JSON (${local.error}): they are IGNORED and the shipped defaults apply until the file is fixed`);
+    report('warn', `local daemon settings in ${localPath} are not valid JSON (${local.error}): they are IGNORED and the shipped defaults apply until the file is fixed`);
   }
-  config = mergeConfig(defaults.value || EMPTY, local.value);
+  if (local.value) {
+    for (const key of ['daemons', 'global']) {
+      if (key in local.value && !isObject(local.value[key])) report('warn', `"${key}" in ${localPath} is not a JSON object: it is IGNORED and the defaults apply`);
+    }
+    for (const [name, block] of Object.entries(isObject(local.value.daemons) ? local.value.daemons : {})) {
+      if (!isObject(block)) report('warn', `"daemons.${name}" in ${localPath} is not a JSON object: it is IGNORED and the defaults for ${name} apply`);
+    }
+  }
+  config = mergeConfig(defaults.value || BUILT_IN_DEFAULTS, local.value);
   return config;
+}
+
+// Saves run one at a time: each reads the local file, changes it and writes it
+// back, so two that overlapped would each write a file without the other's change.
+let saveChain = Promise.resolve();
+
+function badRequest(message) {
+  return Object.assign(new Error(message), { status: 400 });
 }
 
 /**
@@ -102,18 +149,32 @@ export async function loadConfig({ defaultPath = DEFAULT_CONFIG_PATH, localPath 
  * LOCAL file (created when missing) and reload. The defaults file is never
  * written. A local file that exists but cannot be parsed is left alone and the
  * call throws, so a broken file is repaired by hand rather than overwritten.
- * Returns the merged config.
+ * Concurrent calls in this process are applied one after another, and the file
+ * is replaced in one step (written beside itself, then renamed), so a reader
+ * or a crash never sees half a file. `patch` must be a JSON object: anything
+ * else throws an error with status 400. Returns the merged config.
  */
 export async function saveDaemonConfig(name, patch, { defaultPath = DEFAULT_CONFIG_PATH, localPath = LOCAL_CONFIG_PATH } = {}) {
   if (!localPath) throw new Error('no local daemon config file in a test run (set UNDERTOW_DAEMON_CONFIG)');
-  if (!isObject(patch)) throw new Error('daemon settings must be a JSON object');
-  const local = await readConfigFile(localPath);
-  if (local.error) throw new Error(`${localPath} is not valid JSON (${local.error}): fix or remove it, then retry`);
-  const next = local.value || {};
-  if (!isObject(next.daemons)) next.daemons = {};
-  next.daemons[name] = { ...(isObject(next.daemons[name]) ? next.daemons[name] : {}), ...patch };
-  await writeFile(localPath, JSON.stringify(next, null, 2) + '\n');
-  return loadConfig({ defaultPath, localPath });
+  if (!isObject(patch)) throw badRequest('daemon settings must be a JSON object, e.g. {"enabled": true}');
+  const run = saveChain.then(async () => {
+    const local = await readConfigFile(localPath);
+    if (local.error) throw new Error(`${localPath} is not valid JSON (${local.error}): fix or remove it, then retry`);
+    const next = local.value || {};
+    if (!isObject(next.daemons)) next.daemons = {};
+    next.daemons[name] = { ...(isObject(next.daemons[name]) ? next.daemons[name] : {}), ...patch };
+    const tmp = `${localPath}.${process.pid}.tmp`;
+    try {
+      await writeFile(tmp, JSON.stringify(next, null, 2) + '\n');
+      await rename(tmp, localPath);
+    } catch (e) {
+      await unlink(tmp).catch(() => {});
+      throw e;
+    }
+    return loadConfig({ defaultPath, localPath });
+  });
+  saveChain = run.catch(() => {});
+  return run;
 }
 
 export function getConfig() {
