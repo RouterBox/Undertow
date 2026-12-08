@@ -308,11 +308,24 @@ function usableInsight(insight, log) {
 }
 
 // First sentence of a text, on one line, at most 100 characters.
+// A '.', '!' or '?' followed by a space ends the sentence, except where it does
+// not end one: after a list marker ("1." or "a." opening the text) or a
+// common abbreviation ("Dr.", "e.g."). Without that a body opening with one
+// gave a summary of "1.", "Dr." or "e.g.". A leading bullet is dropped.
+const NOT_SENTENCE_END = new Set(['mr', 'mrs', 'ms', 'dr', 'prof', 'vs', 'cf', 'etc', 'e.g', 'i.e', 'approx', 'fig']);
+
 function firstSentence(text) {
-  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  const t = String(text || '').replace(/\s+/g, ' ').trim().replace(/^(?:[-*•]\s+)+/, '');
   if (!t) return '';
-  const m = t.match(/^.*?[.!?](?=\s|$)/);
-  const s = m ? m[0] : t;
+  let s = t;
+  for (const m of t.matchAll(/[.!?](?=\s|$)/g)) {
+    const before = t.slice(0, m.index);
+    const word = before.split(' ').pop().toLowerCase();
+    const listMarker = !before.includes(' ') && /^(?:\d+|[a-z])$/.test(word);
+    if (m[0] === '.' && (listMarker || NOT_SENTENCE_END.has(word))) continue;
+    s = t.slice(0, m.index + 1);
+    break;
+  }
   return s.length > 100 ? `${s.slice(0, 97).trimEnd()}...` : s;
 }
 
