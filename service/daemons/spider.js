@@ -188,19 +188,35 @@ export { pruneUnused };
 // "no edge yet" check into duplicate edges. A run asked for while one is in
 // flight is skipped, not queued: Spider picks its work from graph state, so the
 // next run takes it.
-const running = new Set(); // namespaces with a run in flight
+//
+// The lock is released when the run's promise settles. A run that never
+// settles (a database or LLM call that hangs for good) would hold it for the
+// life of the process, so a lock older than spider.runLockStaleMinutes is
+// taken over. The limit is far above the longest full sweep.
+const RUN_LOCK_STALE_MINUTES = 360;
+const running = new Map(); // namespace -> { startedAt } of the run in flight
 
 async function oneAtATime(namespace, log, skipped, fn) {
   const key = namespace ?? null;
-  if (running.has(key)) {
-    log('spider', 'info', `spider run skipped: one is already running for ${key === null ? 'the live graph' : `namespace ${key}`}`);
-    return skipped;
+  const where = key === null ? 'the live graph' : `namespace ${key}`;
+  const held = running.get(key);
+  if (held) {
+    const configured = Number(getDaemonConfig('spider').runLockStaleMinutes);
+    const staleMinutes = configured > 0 ? configured : RUN_LOCK_STALE_MINUTES;
+    const ageMinutes = (Date.now() - held.startedAt) / 60000;
+    if (ageMinutes < staleMinutes) {
+      log('spider', 'info', `spider run skipped: one is already running for ${where}`);
+      return skipped;
+    }
+    log('spider', 'warn', `spider run for ${where} has not finished after ${Math.round(ageMinutes)} minutes: its lock is taken over`);
   }
-  running.add(key);
+  const mine = { startedAt: Date.now() };
+  running.set(key, mine);
   try {
     return await fn();
   } finally {
-    running.delete(key);
+    // Only this run's own lock: a run that outlived its lock must not release its successor's.
+    if (running.get(key) === mine) running.delete(key);
   }
 }
 
