@@ -32,6 +32,7 @@ import { sanitizeNamespace, livePredicate, nsPredicate, setReservedNamespaces, r
 import { embeddingCoverage } from './embedding-coverage.js';
 import { supersedeNeuron } from './supersede.js';
 import { pursuitWindow, windowStart, ensurePursuitDayConstraint } from './pursuit-day.js';
+import { DIVERSITY_QUERY, COMMUNITY_QUERY, GROWTH_RATIO_QUERY, TOP_RETRIEVED_QUERY, TOP_PURSUED_QUERY, TOP_DISMISSED_QUERY, retrievalDiversity } from './graph-health.js';
 import { HELD_NAMESPACE, listHeld, heldCounters, countHeldNeurons } from './held.js';
 import { importVault, reverseTapestry } from './vault.js';
 import vaultwatch from './daemons/vaultwatch.js';
@@ -391,20 +392,8 @@ app.post('/undertow/rehydrate', async (req, res) => {
 async function gatherStats() {
   const [counts, topPursued, topDismissed, decayDistribution, sourceBreakdown, daemonStatsRaw] = await Promise.all([
     runCypher('MATCH (n:Neuron) WHERE n.namespace IS NULL AND n.superseded IS NULL RETURN count(n) AS neurons').then(r => r[0]),
-    runCypher(`
-      MATCH (n:Neuron) WHERE n.times_surfaced > 0
-      RETURN n.name, n.times_pursued, n.times_dismissed,
-             CASE WHEN n.times_surfaced > 0
-               THEN toFloat(n.times_pursued) / n.times_surfaced ELSE 0 END AS pursuitRate
-      ORDER BY pursuitRate DESC LIMIT 10
-    `),
-    runCypher(`
-      MATCH (n:Neuron) WHERE n.times_surfaced > 2
-      RETURN n.name, n.times_pursued, n.times_dismissed,
-             CASE WHEN n.times_surfaced > 0
-               THEN toFloat(n.times_dismissed) / n.times_surfaced ELSE 0 END AS dismissRate
-      ORDER BY dismissRate DESC LIMIT 10
-    `),
+    runCypher(TOP_PURSUED_QUERY),
+    runCypher(TOP_DISMISSED_QUERY),
     runCypher(`
       MATCH (n:Neuron) WHERE n.namespace IS NULL AND n.superseded IS NULL
       WITH CASE
@@ -1252,22 +1241,8 @@ app.get('/undertow/health', async (req, res) => {
       runCypher('MATCH (n:Neuron) WHERE n.namespace IS NULL AND n.superseded IS NULL RETURN count(n) AS count'),
       runCypher('MATCH (n:Neuron)-[s:SYNAPSE]->(m:Neuron) WHERE n.namespace IS NULL AND n.superseded IS NULL AND m.namespace IS NULL AND m.superseded IS NULL RETURN count(s) AS count'),
       // Filter bubble check: are top neurons dominating retrievals?
-      runCypher(`
-        MATCH (n:Neuron) WHERE n.times_surfaced > 0
-        WITH n ORDER BY n.times_surfaced DESC
-        WITH collect(n.times_surfaced) AS surfacedList, sum(n.times_surfaced) AS totalSurfaced
-        WITH surfacedList, totalSurfaced,
-             reduce(s = 0, x IN surfacedList[..toInteger(size(surfacedList) * 0.1) + 1] | s + x) AS top10pctSurfaced
-        RETURN totalSurfaced, top10pctSurfaced,
-               CASE WHEN totalSurfaced > 0 THEN toFloat(top10pctSurfaced) / totalSurfaced ELSE 0 END AS concentration
-      `).catch(() => [{ totalSurfaced: 0, top10pctSurfaced: 0, concentration: 0 }]),
-      // Community health
-      runCypher(`
-        MATCH (n:Neuron) WHERE n.community_id IS NOT NULL
-        WITH n.community_id AS cid, count(n) AS members
-        RETURN count(cid) AS communities, avg(members) AS avgSize,
-               min(members) AS smallest, max(members) AS largest
-      `).catch(() => [{ communities: 0, avgSize: 0, smallest: 0, largest: 0 }]),
+      runCypher(DIVERSITY_QUERY).catch(() => [{ surfacedNeurons: 0, totalSurfaced: 0, top10pctSurfaced: 0, concentration: 0 }]),
+      runCypher(COMMUNITY_QUERY).catch(() => [{ communities: 0, avgSize: 0, smallest: 0, largest: 0 }]),
       // Age distribution
       runCypher(`
         MATCH (n:Neuron) WHERE n.namespace IS NULL AND n.superseded IS NULL
@@ -1279,21 +1254,9 @@ app.get('/undertow/health', async (req, res) => {
         END AS age_bucket, count(n) AS count
         RETURN age_bucket, count ORDER BY count DESC
       `).catch(() => []),
-      // Growth ratio, ALL TIME: pursuits vs dismissals summed over every judged neuron.
-      // Reported only; GRAPH_DYING is raised from the PursuitDay window below.
-      runCypher(`
-        MATCH (n:Neuron) WHERE n.times_pursued > 0 OR n.times_dismissed > 0
-        RETURN sum(n.times_pursued) AS totalPursued,
-               sum(n.times_dismissed) AS totalDismissed,
-               CASE WHEN sum(n.times_dismissed) > 0
-                 THEN toFloat(sum(n.times_pursued)) / sum(n.times_dismissed) ELSE 0 END AS ratio
-      `).catch(() => [{ totalPursued: 0, totalDismissed: 0, ratio: 0 }]),
-      // Most retrieved neurons (filter bubble candidates)
-      runCypher(`
-        MATCH (n:Neuron) WHERE n.times_surfaced > 3
-        RETURN n.name, n.times_surfaced, n.times_pursued, n.times_dismissed
-        ORDER BY n.times_surfaced DESC LIMIT 10
-      `).catch(() => []),
+      // All-time pursuit/dismissal ratio: reported only; GRAPH_DYING is raised from the PursuitDay window below.
+      runCypher(GROWTH_RATIO_QUERY).catch(() => [{ totalPursued: 0, totalDismissed: 0, ratio: 0 }]),
+      runCypher(TOP_RETRIEVED_QUERY).catch(() => []),
       // Per-day pursuit/dismissal counters for the recent window
       runCypher(`
         MATCH (d:PursuitDay) WHERE d.date >= $since
@@ -1301,11 +1264,11 @@ app.get('/undertow/health', async (req, res) => {
       `, { since: windowStart() }).catch(e => { log('health', 'error', `PursuitDay query failed: ${e.message}`); return null; })
     ]);
 
-    const concentration = diversityCheck[0]?.concentration || 0;
+    const diversity = retrievalDiversity(diversityCheck[0]);
     const alerts = [];
     const embeddingStatus = getEmbeddingStatus();
     if (embeddingStatus.state === 'degraded') alerts.push('EMBEDDINGS_DEGRADED: ' + embeddingStatus.reason + ' (' + embeddingStatus.failedCalls + ' failed call(s)); vector search is falling back to keywords; details are in the service log');
-    if (concentration > 0.8) alerts.push('FILTER_BUBBLE: top 10% of neurons account for >' + Math.round(concentration * 100) + '% of retrievals');
+    if (diversity.status === 'FILTER_BUBBLE') alerts.push('FILTER_BUBBLE: top 10% of neurons account for >' + Math.round(diversity.concentration * 100) + '% of retrievals');
     const window = pursuitWindow(pursuitDays);
     if (window.status === 'GRAPH_DYING') alerts.push('GRAPH_DYING: pursuit/dismissal ratio over the last ' + window.days + ' days is ' + window.ratio.toFixed(2) + ' (healthy > 1.0)');
     if ((communityHealth[0]?.communities || 0) < 3) alerts.push('LOW_DIVERSITY: only ' + (communityHealth[0]?.communities || 0) + ' communities detected');
@@ -1322,10 +1285,8 @@ app.get('/undertow/health', async (req, res) => {
     res.json({
       neurons: unwrap(neuronCount[0]?.count),
       synapses: unwrap(synapseCount[0]?.count),
-      diversity: {
-        concentration: unwrap(concentration),
-        status: unwrap(concentration) > 0.8 ? 'FILTER_BUBBLE' : unwrap(concentration) > 0.5 ? 'WATCH' : 'HEALTHY'
-      },
+      // status is 'insufficient data' until enough neurons have been surfaced to judge.
+      diversity,
       communities: unwrapObj(communityHealth[0]),
       ageDistribution: ageDistribution.map(unwrapObj),
       // totalPursued / totalDismissed / ratio are all-time; window is the last 30 days.

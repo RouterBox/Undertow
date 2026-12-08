@@ -78,3 +78,54 @@ test('isNeuronInProject: untagged neurons default to general (always pass)', () 
   assert.strictEqual(isNeuronInProject({}, 'inventory'), true);
   assert.strictEqual(isNeuronInProject({ project: undefined }, 'inventory'), true);
 });
+
+test('isNeuronInProject: a folder above or below the session folder is the same project', () => {
+  assert.strictEqual(isNeuronInProject({ project: '/home/name/app/service' }, '/home/name/app'), true, 'made in a subfolder, recalled in the parent');
+  assert.strictEqual(isNeuronInProject({ project: '/home/name/app' }, '/home/name/app/service/test'), true, 'made in the parent, recalled in a subfolder');
+  assert.strictEqual(isNeuronInProject({ project: '/home/name/app/' }, '/home/name/app'), true, 'a trailing separator does not matter');
+});
+
+test('isNeuronInProject: sibling folders are different projects', () => {
+  assert.strictEqual(isNeuronInProject({ project: '/home/name/app/service' }, '/home/name/app/docs'), false);
+  assert.strictEqual(isNeuronInProject({ project: '/home/name/app' }, '/home/name/site'), false);
+});
+
+test('isNeuronInProject: a shared prefix that does not end on a path boundary is no match', () => {
+  assert.strictEqual(isNeuronInProject({ project: '/home/name/app2' }, '/home/name/app'), false);
+  assert.strictEqual(isNeuronInProject({ project: '/home/name/app' }, '/home/name/app2/service'), false);
+  assert.strictEqual(isNeuronInProject({ project: 'inventory-tools' }, 'inventory'), false);
+});
+
+test('isNeuronInProject: Windows separators, in either key', () => {
+  assert.strictEqual(isNeuronInProject({ project: 'd:\\work\\app\\service' }, 'd:\\work\\app'), true);
+  assert.strictEqual(isNeuronInProject({ project: 'd:\\work\\app' }, 'd:/work/app/service'), true, 'mixed separators');
+  assert.strictEqual(isNeuronInProject({ project: 'd:\\work\\app2' }, 'd:\\work\\app'), false);
+  assert.strictEqual(isNeuronInProject({ project: 'd:\\work\\app\\' }, 'd:\\work\\app'), true);
+  assert.strictEqual(isNeuronInProject({ project: '\\\\srv\\share\\app\\docs' }, '\\\\srv\\share\\app'), true, 'a folder on a share');
+});
+
+// A folder less than three segments deep is above many projects, not one of
+// them: it matches itself and nothing below it.
+for (const [what, shallow, below] of [
+  ['the filesystem root', '/', '/home/name/app'],
+  ['a drive root', 'c:\\', 'c:\\work\\app'],
+  ['a drive root without its separator', 'c:', 'c:\\work\\app'],
+  ['a folder directly under a drive', 'c:\\work', 'c:\\work\\app'],
+  ['a share root', '\\\\srv', '\\\\srv\\share\\app'],
+  ['a share', '\\\\srv\\share', '\\\\srv\\share\\app'],
+  ['/home', '/home', '/home/name/app'],
+  ['a home directory', '/home/name', '/home/name/app'],
+  ['a bare identifier', 'inventory', 'inventory/tools']
+]) {
+  test(`isNeuronInProject: ${what} matches itself, not what is below it`, () => {
+    assert.strictEqual(isNeuronInProject({ project: below }, shallow), false, 'session in the shallow folder, neuron from below');
+    assert.strictEqual(isNeuronInProject({ project: shallow }, below), false, 'neuron from the shallow folder, session below');
+    assert.strictEqual(isNeuronInProject({ project: shallow }, shallow), true);
+  });
+}
+
+test('isNeuronInProject: an ordinary repository path matches its subfolders', () => {
+  assert.strictEqual(isNeuronInProject({ project: 'c:\\work\\app\\service\\test' }, 'c:\\work\\app'), true);
+  assert.strictEqual(isNeuronInProject({ project: '/home/name/app' }, '/home/name/app/docs'), true);
+  assert.strictEqual(isNeuronInProject({ project: 'c:\\users\\name\\app\\src' }, 'c:\\users\\name\\app'), true);
+});
