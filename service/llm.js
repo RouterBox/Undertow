@@ -27,6 +27,10 @@
 // { type: 'between_tools' } (see thinkingOff); providers without a
 // thinking concept can ignore it. To get the built-in retry/fallback, throw an
 // error with `status = 429` (rate limited) or `status = 529` (overloaded).
+// Any other error that carries an HTTP `status` is a rejection of the request
+// (unknown model id, a parameter the backend refuses, a bad key): the call
+// returns null, no other model is tried, and the rejection is logged and
+// counted (see getLLMStatus).
 // To have a failed turn summary retried later, throw an error with
 // `connection = true` when the backend could not be reached (no HTTP reply:
 // refused, reset, DNS, timeout); see isConnectionError.
@@ -62,16 +66,30 @@ export function resolveModel(role, env = process.env) {
 }
 
 /**
+ * A model id without its platform prefix, so the model family can be read
+ * from it: 'anthropic.claude-sonnet-5-5', 'us.anthropic.claude-sonnet-5-5',
+ * 'global.anthropic.claude-sonnet-5-5' and 'anthropic/claude-sonnet-5-5' all
+ * give 'claude-sonnet-5-5'. An id with no 'claude-' in it is returned as it is.
+ * Only for telling families apart: the request always carries the id as configured.
+ */
+export function baseModelId(model) {
+  const id = String(model || '');
+  const at = id.indexOf('claude-');
+  return at > 0 ? id.slice(at) : id;
+}
+
+/**
  * The request value that turns thinking off. Sonnet 5.5 rejects
  * { type: 'disabled' } with a 400 and takes { type: 'between_tools' }.
  */
 export function thinkingOff(model) {
-  return model.startsWith('claude-sonnet-5-5') ? { type: 'between_tools' } : { type: 'disabled' };
+  return baseModelId(model).startsWith('claude-sonnet-5-5') ? { type: 'between_tools' } : { type: 'disabled' };
 }
 
 /** Haiku 5.5, Sonnet 5 and Sonnet 5.5 think by default and burn small max_tokens budgets before writing any text. */
 export function shouldDisableThinking(model) {
-  return model.startsWith('claude-haiku') || model.startsWith('claude-sonnet-5');
+  const id = baseModelId(model);
+  return id.startsWith('claude-haiku') || id.startsWith('claude-sonnet-5');
 }
 
 /** Built-in Anthropic provider. */
@@ -148,6 +166,59 @@ export function isConnectionError(e) {
   return e instanceof Anthropic.APIConnectionError || e?.connection === true;
 }
 
+// --- Model call status ---
+//
+// A request the provider REJECTS (an HTTP status other than 429/529: unknown
+// model id, a parameter the backend refuses, a bad key) fails the same way on
+// every call, and the callers only see null. So it is made loud here: one
+// error line per model and status, repeated at most every REJECTION_LOG_MS
+// with the number of rejections in between, and a per-model record a health
+// endpoint can show (getLLMStatus). Nothing of the request is logged.
+const REJECTION_LOG_MS = 10 * 60_000;
+const modelStatus = new Map(); // model id -> { ok, rejected, lastOkAt, lastRejection, loggedAt, unlogged }
+
+function modelEntry(model) {
+  if (!modelStatus.has(model)) modelStatus.set(model, { ok: 0, rejected: 0, lastOkAt: null, lastRejection: null, loggedAt: -Infinity, unlogged: 0 });
+  return modelStatus.get(model);
+}
+
+function noteRejection(model, e, log, now) {
+  const m = modelEntry(model);
+  const t = now();
+  const type = e?.error?.error?.type || e?.type || e?.name || 'error';
+  const changed = !m.lastRejection || m.lastRejection.status !== e.status;
+  m.rejected++;
+  m.lastRejection = { status: e.status, type, at: new Date(t).toISOString() };
+  if (!changed && t - m.loggedAt < REJECTION_LOG_MS) { m.unlogged++; return; }
+  const earlier = m.unlogged ? ` (${m.unlogged} more rejection(s) since the last such line)` : '';
+  m.loggedAt = t;
+  m.unlogged = 0;
+  log('api', 'error', `MODEL CALL REJECTED: HTTP ${e.status} (${type}) for model "${model}"${earlier}. Every call with this model returns nothing until this is fixed, and no other model is tried. Check that the provider serves this model id and accepts its request parameters; the model ids are set by UNDERTOW_QUERY_MODEL, UNDERTOW_INGEST_MODEL and UNDERTOW_SUMMARIZE_MODEL`, {
+    detail: String(e?.message || '').slice(0, 200)
+  });
+}
+
+/**
+ * How the model calls are going, per model id, since the service started:
+ *   { state: 'ok' | 'failing' | 'untested', failing: [model ids],
+ *     models: { <id>: { ok, rejected, lastOkAt, lastRejection: { status, type, at } | null, failing } } }
+ * A model is failing when its most recent call was rejected by the provider
+ * (an HTTP status other than 429/529). For a health endpoint.
+ */
+export function getLLMStatus() {
+  const models = {};
+  const failing = [];
+  for (const [id, m] of modelStatus) {
+    const isFailing = !!m.lastRejection && (!m.lastOkAt || m.lastRejection.at >= m.lastOkAt);
+    if (isFailing) failing.push(id);
+    models[id] = { ok: m.ok, rejected: m.rejected, lastOkAt: m.lastOkAt, lastRejection: m.lastRejection, failing: isFailing };
+  }
+  return { state: failing.length ? 'failing' : (modelStatus.size ? 'ok' : 'untested'), failing, models };
+}
+
+/** Test hook: forget the model call status. */
+export function resetLLMStatus() { modelStatus.clear(); }
+
 /**
  * Resilient call with retry + model fallback. Returns { response, model } or
  * null on failure (callers treat null as "no answer"). Callers read
@@ -157,9 +228,14 @@ export function isConnectionError(e) {
  * throwOnConnectionError: the failure is logged as usual, then thrown as
  * LLMConnectionError instead of returned as null. Every other failure is null.
  *
+ * Another model is tried only after 429/529 (the model is busy). A request
+ * the provider rejects with any other status is not retried on another model:
+ * silently switching would hide a wrong model id or parameter. It is logged
+ * loudly and recorded instead (noteRejection, getLLMStatus).
+ *
  * Signature matches the historical callAnthropic(model, system, userContent, maxTokens).
  */
-export async function callLLM(model, system, userContent, maxTokens = 500, { log = () => {}, provider, throwOnConnectionError = false } = {}) {
+export async function callLLM(model, system, userContent, maxTokens = 500, { log = () => {}, provider, throwOnConnectionError = false, now = Date.now } = {}) {
   const maxRetries = 2;
   const fallbackModel = resolveModel('fallback');
   let currentModel = model;
@@ -187,6 +263,9 @@ export async function callLLM(model, system, userContent, maxTokens = 500, { log
         });
       }
       message.content = [...blocks.filter(b => b?.type === 'text'), ...blocks.filter(b => b?.type !== 'text')];
+      const ok = modelEntry(currentModel);
+      ok.ok++;
+      ok.lastOkAt = new Date(now()).toISOString();
       return { response: message, model: currentModel };
     } catch (e) {
       const isOverloaded = e.status === 529 || e.message?.includes('Overloaded') || e.message?.includes('overloaded');
@@ -209,6 +288,10 @@ export async function callLLM(model, system, userContent, maxTokens = 500, { log
           log('api', 'error', `all retries exhausted for ${model} (${e.status})`);
           return null;
         }
+      } else if (e?.status !== undefined) {
+        // Rejected by the provider: the same request fails the same way next time.
+        noteRejection(currentModel, e, log, now);
+        return null;
       } else {
         log('api', 'error', `${currentModel}: ${e.message}`);
         if (throwOnConnectionError && isConnectionError(e)) throw new LLMConnectionError(e.message);

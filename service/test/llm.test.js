@@ -99,6 +99,90 @@ test('callLLM: non-retryable error returns null', async () => {
   assert.equal(await callLLM('claude-haiku-5-5', 's', 'u', 10, { provider }), null);
 });
 
+test('callLLM: a request the provider rejects is loud, rate-limited, recorded, and never retried on another model', async () => {
+  const { getLLMStatus, resetLLMStatus } = await import('../llm.js');
+  resetLLMStatus();
+  assert.deepEqual(getLLMStatus(), { state: 'untested', failing: [], models: {} });
+  const asked = [];
+  const notFound = Object.assign(new Error('model: gateway-sonnet does not exist'), { status: 404, error: { error: { type: 'not_found_error' } } });
+  const provider = { async createMessage(req) { asked.push(req.model); throw notFound; } };
+  const logs = [];
+  const log = (endpoint, level, message, data) => logs.push({ endpoint, level, message, detail: data?.detail });
+  let t = Date.parse('2030-01-01T00:00:00Z');
+  const now = () => t;
+  const call = () => callLLM('gateway-sonnet', 'SYSTEM PROMPT TEXT', 'USER TURN TEXT', 10, { provider, log, now });
+
+  assert.equal(await call(), null);
+  assert.deepEqual(asked, ['gateway-sonnet'], 'one attempt: no retry, no other model');
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].level, 'error');
+  assert.match(logs[0].message, /MODEL CALL REJECTED: HTTP 404 \(not_found_error\) for model "gateway-sonnet"/);
+  assert.match(logs[0].message, /UNDERTOW_SUMMARIZE_MODEL/);
+  assert.doesNotMatch(JSON.stringify(logs), /SYSTEM PROMPT TEXT|USER TURN TEXT/, 'nothing of the request is logged');
+
+  // The same rejection again and again: counted, not logged, until the window has passed.
+  for (let i = 0; i < 5; i++) { t += 1000; assert.equal(await call(), null); }
+  assert.equal(logs.length, 1);
+  t += 10 * 60_000;
+  await call();
+  assert.equal(logs.length, 2);
+  assert.match(logs[1].message, /\(5 more rejection\(s\) since the last such line\)/);
+  // A different status is news and is logged at once.
+  t += 1000;
+  await callLLM('gateway-sonnet', 's', 'u', 10, { provider: { async createMessage() { throw Object.assign(new Error('thinking.type: unsupported'), { status: 400 }); } }, log, now });
+  assert.equal(logs.length, 3);
+  assert.match(logs[2].message, /HTTP 400/);
+  assert.equal(logs[2].detail, 'thinking.type: unsupported');
+
+  const failing = getLLMStatus();
+  assert.equal(failing.state, 'failing');
+  assert.deepEqual(failing.failing, ['gateway-sonnet']);
+  assert.equal(failing.models['gateway-sonnet'].rejected, 8);
+  assert.equal(failing.models['gateway-sonnet'].lastRejection.status, 400);
+
+  // Another model working does not hide it; the model itself working again clears it.
+  const good = { async createMessage() { return { content: [{ type: 'text', text: 'ok' }] }; } };
+  t += 1000;
+  await callLLM('claude-haiku-5-5', 's', 'u', 10, { provider: good, log, now });
+  assert.equal(getLLMStatus().state, 'failing');
+  assert.equal(getLLMStatus().models['claude-haiku-5-5'].failing, false);
+  t += 1000;
+  await callLLM('gateway-sonnet', 's', 'u', 10, { provider: good, log, now });
+  assert.deepEqual([getLLMStatus().state, getLLMStatus().failing], ['ok', []]);
+  resetLLMStatus();
+});
+
+test('callLLM: a busy model (429/529) and a connection failure are not recorded as rejections', async () => {
+  const { getLLMStatus, resetLLMStatus } = await import('../llm.js');
+  resetLLMStatus();
+  const conn = { async createMessage() { throw Object.assign(new Error('socket hang up'), { connection: true }); } };
+  assert.equal(await callLLM('claude-haiku-5-5', 's', 'u', 10, { provider: conn }), null);
+  assert.equal(getLLMStatus().state, 'untested');
+  resetLLMStatus();
+});
+
+test('model family helpers read a platform-prefixed model id', async () => {
+  const { thinkingOff, baseModelId } = await import('../llm.js');
+  for (const prefix of ['', 'anthropic.', 'us.anthropic.', 'global.anthropic.', 'anthropic/']) {
+    assert.equal(baseModelId(`${prefix}claude-sonnet-5-5`), 'claude-sonnet-5-5', prefix);
+    assert.equal(shouldDisableThinking(`${prefix}claude-sonnet-5-5`), true, prefix);
+    assert.deepEqual(thinkingOff(`${prefix}claude-sonnet-5-5`), { type: 'between_tools' }, prefix);
+    assert.equal(shouldDisableThinking(`${prefix}claude-sonnet-5`), true, prefix);
+    assert.deepEqual(thinkingOff(`${prefix}claude-sonnet-5`), { type: 'disabled' }, prefix);
+    assert.equal(shouldDisableThinking(`${prefix}claude-haiku-5-5`), true, prefix);
+    assert.deepEqual(thinkingOff(`${prefix}claude-haiku-5-5`), { type: 'disabled' }, prefix);
+    assert.equal(shouldDisableThinking(`${prefix}claude-opus-5-5`), false, prefix);
+  }
+  assert.equal(baseModelId('some-other-model'), 'some-other-model');
+  assert.equal(baseModelId(undefined), '');
+  // The request carries the id as configured, with the value its family takes.
+  const sent = [];
+  const provider = { async createMessage(req) { sent.push(req); return { content: [{ type: 'text', text: 'ok' }] }; } };
+  await callLLM('us.anthropic.claude-sonnet-5-5', 's', 'u', 10, { provider });
+  assert.equal(sent[0].model, 'us.anthropic.claude-sonnet-5-5');
+  assert.deepEqual(sent[0].thinking, { type: 'between_tools' });
+});
+
 test('callLLM: a connection failure is null, or thrown as LLMConnectionError when the caller asks', async () => {
   const { default: Anthropic } = await import('@anthropic-ai/sdk');
   const { LLMConnectionError, isConnectionError } = await import('../llm.js');
