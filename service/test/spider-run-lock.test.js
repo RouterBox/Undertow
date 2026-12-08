@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import spider from '../daemons/spider.js';
 import { loadConfig } from '../daemons/loader.js';
 
-// Spider reads its settings (enabled, and so on) from the repo's daemon-config.json.
+// Spider reads its settings (enabled, and so on) from the shipped default config.
 await loadConfig();
 
 // A runCypher stub that counts calls and can hold its first call open, so a
