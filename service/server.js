@@ -30,6 +30,7 @@ import { embeddingCoverage } from './embedding-coverage.js';
 import { FEEDBACK_VERDICTS, applyVerdictToNeuron } from './daemons/curated.js';
 import { supersedeNeuron } from './supersede.js';
 import { recordPursuitDay, pursuitWindow, windowStart, ensurePursuitDayConstraint } from './pursuit-day.js';
+import { DIVERSITY_QUERY, retrievalDiversity } from './graph-health.js';
 import { HELD_NAMESPACE, isHeld, releaseHeld, canRelease, listHeld, countHeld, heldCounters, countHeldNeurons } from './held.js';
 import { rewardChase } from './chase.js';
 import { importVault, reverseTapestry } from './vault.js';
@@ -1369,15 +1370,7 @@ app.get('/undertow/health', async (req, res) => {
       runCypher('MATCH (n:Neuron) WHERE n.namespace IS NULL AND n.superseded IS NULL RETURN count(n) AS count'),
       runCypher('MATCH (n:Neuron)-[s:SYNAPSE]->(m:Neuron) WHERE n.namespace IS NULL AND n.superseded IS NULL AND m.namespace IS NULL AND m.superseded IS NULL RETURN count(s) AS count'),
       // Filter bubble check: are top neurons dominating retrievals?
-      runCypher(`
-        MATCH (n:Neuron) WHERE n.times_surfaced > 0
-        WITH n ORDER BY n.times_surfaced DESC
-        WITH collect(n.times_surfaced) AS surfacedList, sum(n.times_surfaced) AS totalSurfaced
-        WITH surfacedList, totalSurfaced,
-             reduce(s = 0, x IN surfacedList[..toInteger(size(surfacedList) * 0.1) + 1] | s + x) AS top10pctSurfaced
-        RETURN totalSurfaced, top10pctSurfaced,
-               CASE WHEN totalSurfaced > 0 THEN toFloat(top10pctSurfaced) / totalSurfaced ELSE 0 END AS concentration
-      `).catch(() => [{ totalSurfaced: 0, top10pctSurfaced: 0, concentration: 0 }]),
+      runCypher(DIVERSITY_QUERY).catch(() => [{ surfacedNeurons: 0, totalSurfaced: 0, top10pctSurfaced: 0, concentration: 0 }]),
       // Community health
       runCypher(`
         MATCH (n:Neuron) WHERE n.community_id IS NOT NULL
@@ -1418,11 +1411,11 @@ app.get('/undertow/health', async (req, res) => {
       `, { since: windowStart() }).catch(e => { log('health', 'error', `PursuitDay query failed: ${e.message}`); return null; })
     ]);
 
-    const concentration = diversityCheck[0]?.concentration || 0;
+    const diversity = retrievalDiversity(diversityCheck[0]);
     const alerts = [];
     const embeddingStatus = getEmbeddingStatus();
     if (embeddingStatus.state === 'degraded') alerts.push('EMBEDDINGS_DEGRADED: ' + embeddingStatus.reason + ' (' + embeddingStatus.failedCalls + ' failed call(s)); vector search is falling back to keywords; details are in the service log');
-    if (concentration > 0.8) alerts.push('FILTER_BUBBLE: top 10% of neurons account for >' + Math.round(concentration * 100) + '% of retrievals');
+    if (diversity.status === 'FILTER_BUBBLE') alerts.push('FILTER_BUBBLE: top 10% of neurons account for >' + Math.round(diversity.concentration * 100) + '% of retrievals');
     const window = pursuitWindow(pursuitDays);
     if (window.status === 'GRAPH_DYING') alerts.push('GRAPH_DYING: pursuit/dismissal ratio over the last ' + window.days + ' days is ' + window.ratio.toFixed(2) + ' (healthy > 1.0)');
     if ((communityHealth[0]?.communities || 0) < 3) alerts.push('LOW_DIVERSITY: only ' + (communityHealth[0]?.communities || 0) + ' communities detected');
@@ -1439,10 +1432,8 @@ app.get('/undertow/health', async (req, res) => {
     res.json({
       neurons: unwrap(neuronCount[0]?.count),
       synapses: unwrap(synapseCount[0]?.count),
-      diversity: {
-        concentration: unwrap(concentration),
-        status: unwrap(concentration) > 0.8 ? 'FILTER_BUBBLE' : unwrap(concentration) > 0.5 ? 'WATCH' : 'HEALTHY'
-      },
+      // status is 'insufficient data' until enough neurons have been surfaced to judge.
+      diversity,
       communities: unwrapObj(communityHealth[0]),
       ageDistribution: ageDistribution.map(unwrapObj),
       // totalPursued / totalDismissed / ratio are all-time; window is the last 30 days.
