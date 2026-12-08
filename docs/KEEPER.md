@@ -13,23 +13,22 @@ the fast path", "Implementation sketch" and "Relationship to the wider roadmap"
 at the end are the original design notes, kept for the reasoning; where they
 differ from this paragraph, this paragraph describes the code.
 
-## The problem, measured
+## The problem
 
 Undertow was built in the frame of one human talking to one Claude. Its hooks are
 global in `~/.claude/settings.json`, so every Claude Code session on the machine
 gets the full subconscious: Impulse's vector search + Haiku flash on every prompt,
 Gobble on every tool call, Wonder and Dreamer on every stop.
 
-A JSONL corpus audit, measured on one deployment in August 2026, showed what
-the machine's traffic actually is:
+On a machine that also runs automation, most sessions are not conversations.
+As an example of the shape: on one machine, counted over its session
+transcripts, close to nine sessions in ten had at most two prose turns
+(headless `claude -p` runs: a job scheduler, worker agents in temporary
+checkouts, a chat gateway), and about one in a hundred was a conversation of
+five turns or more. Your numbers will differ; the imbalance is the point.
 
-- 3,223 sessions total; **2,836 (88%) have ≤2 prose turns** — headless `claude -p`
-  automation (a job scheduler, worker agents in temporary checkouts, a chat
-  gateway).
-- **39 sessions (1.2%) are real human conversations** (≥5 turns).
-
-Globally hooked, the subconscious spends ~9/10 of its energy on robots. The cost
-is not just tokens:
+Globally hooked, the subconscious then spends most of its energy on robots. The
+cost is not just tokens:
 
 1. **Graph poisoning** — Gobble/Dreamer would ingest neurons from templated
    automation chatter. The involuntary *write* path is more dangerous than the
@@ -54,7 +53,7 @@ The governing principle: **the subconscious attends to persons, not processes.**
 A body does not attach consciousness to every reflex. Attachment must be earned
 or declared — never assumed.
 
-The corpus audit points at the key signal: **sustained conversational
+That imbalance points at the key signal: **sustained conversational
 turn-taking is the cheap, reliable tell that a human is present.**
 
 ## Design: three independent mechanisms
@@ -77,10 +76,11 @@ Every session gets a tier in a lightweight **session ledger** kept by the servic
 tier `off` (`cwdRules: [{ "pattern": "some-folder", "tier": "off" }]`) is how a
 deployment keeps a whole folder out of Undertow: a second person's workspace, a
 client project. The five hook routes return nothing for such a session, and one
-guard ahead of every other route (`offPlaceGuard` in `keeper.js`) answers 403
-when a request names an off folder (`cwd`) or an off session (`session_id`):
-query, neighbors, stats, patterns, health, logs, the held list, chase, feedback,
-correct, ingest. Every MCP tool call carries `via: "mcp"` and, when the client
+guard ahead of every other route (`offGuard` in `keeper.js`) answers 403
+when a request names an off folder (`cwd` or `caller_cwd`, in the body or the
+query string) or an off session (`session_id`): query, neighbors, stats,
+patterns, health, logs, the held list, chase, feedback, correct, ingest. A tool
+call to one of the hook routes is refused the same way. Every MCP tool call carries `via: "mcp"` and, when the client
 declares it, the folder its session runs in. The built-in `/mcp` endpoint runs
 inside the service and cannot see that folder itself, so the client sends it in
 the `X-Undertow-Cwd` request header; a stdio MCP server started in the session's
@@ -91,12 +91,32 @@ an ordinary folder sees no other difference (`cwd` itself feeds project
 scoring and the query cache). Refusals
 are logged at most once a minute per route, without the folder's path.
 
-**Limit.** The `cwd` is whatever the caller says it is. This stops a session in
-an excluded folder from reading memory through the tools it is given. It does
-not stop a process that calls the HTTP API directly and leaves the `cwd` out,
-and an MCP client that declares no folder is not recognised at all. The real
-separation for a different person is not to give their sessions the MCP server,
-or to run a separate Undertow instance for them.
+**Limits.** The `cwd` and the `session_id` are whatever the caller says they
+are. The guard stops a session in an excluded folder from reading memory
+through the tools it is given. It does not stop a process that calls the HTTP
+API directly and leaves both out.
+
+On the built-in `/mcp` endpoint a tool call is refused only when the service
+can tell where it comes from, which takes one of three things: the
+`X-Undertow-Cwd` header on the MCP entry, a `cwd` argument given to the tool
+(`undertow_query` has one), or a `session_id` argument that is the session's
+real id (the hooks registered that id at tier `off`). `undertow_stats`,
+`undertow_patterns`, `undertow_logs`, `undertow_health_check` and
+`undertow_correct` take no session id, and the other tools accept any string as
+one. So a session in an off folder that reaches `/mcp` through an entry without
+the header can still read memory. The header is fixed per MCP entry, which
+suits a project-scoped entry, not one user-scoped entry shared by every folder.
+
+`POST /undertow/keeper` is the manual override and is exempt from the session
+check, because it must be able to lift an `off`: the session id in its body
+names the session it changes, not the caller. A session at tier `off` can
+therefore set its own tier back with that route. (A request that names an off
+*folder* in `cwd` is still refused there.)
+
+The real separation for a different person is not to give their sessions the
+MCP server at all, or to run a separate Undertow instance for them.
+`UNDERTOW_API_TOKEN`, kept from them, closes `/mcp` and every mutating route;
+the read-only GET routes stay open to anything that can reach the port.
 
 **Tier assignment, in priority order:**
 
@@ -135,8 +155,8 @@ Undeclared sessions start as candidates and **earn** `conscious`:
   there, paste-storms don't look human), the session is promoted to `conscious`.
 - **Agentic promotion (second path):** deep agentic work is one substantial
   prompt followed by hours of tool use — it never accumulates prose turns, so
-  prompt count alone silently starves real humans (one install saw 125 gated
-  events in six days and not one promotion). A candidate with ≥1 real
+  prompt count alone silently starves real humans (a session can be gated for
+  days without one promotion). A candidate with ≥1 real
   prompt, sustained tool volume (default 150 PostToolUse events), and a
   long-lived session (default ≥1 h) is promoted too. One-shots and heartbeat
   ticks are short-lived and never reach both thresholds; tool events also
@@ -166,8 +186,11 @@ Independent of tiering, the write path gets a constitutional rule: **only
 
 - Every neuron records `origin_session`, `origin_tier` (feeds the planned
   Source/`DERIVED_FROM` provenance model). *Built so far:* the insights Dreamer
-  writes record `origin_session` and `origin_kind` (`agent`, `human` or
-  `unknown`); Gobble's neurons do not yet, and `origin_tier` is not recorded.
+  writes (new insights and topic neurons) record `origin_session` and
+  `origin_kind`: `agent`, `human`, `unknown` (a turn held because a roster did
+  not answer) or `roster-unanswered` (written live while a roster did not
+  answer; see "When a roster does not answer"). Gobble's neurons and
+  superseding updates do not record it, and `origin_tier` is not recorded.
 - Involuntary writes from `observer` sessions land in **quarantine** — a
   namespace that is excluded from flash recall (`drone` sessions write nothing
   involuntarily). The design intent is that quarantined neurons that later
@@ -206,11 +229,12 @@ parallel turns in one session share it (last prompt wins).
 
 ### 5. Agent sessions: held insights
 
-Added after an audit, on one deployment, of the 53 insights Dreamer wrote in
-one day: all 53 came from agent sessions (long-running agents promoted to `conscious` by tool
-volume), none from a person. About half were status or chatter, ten were
-already false within a day, two credited the wrong actor, and one of the 53 was
-ever flashed. Tiers decide whether a session is attended to at all; this
+Long-running agents reach `conscious` by tool volume, and what Dreamer then
+writes from their turns is mostly not worth keeping. As an example: of the
+insights written on one install in one day, every one came from an agent
+session, about half were status or chatter, about a fifth were false within a
+day, and almost none was ever flashed. Tiers decide whether a session is
+attended to at all; this
 mechanism decides what a *conscious* session may write when the one on the
 other end is an agent.
 
@@ -222,7 +246,8 @@ prompts a few seconds apart look like a conversation whoever sends them.
    (or `"human"`; `null` clears it). Declaring `human` beats neither the
    directory list nor a roster: it is refused (HTTP 409, with the reason) when
    the session's cwd is in `agentCwdPatterns`, when a roster lists the session,
-   or when a roster does not answer; and a session that is in a listed
+   when a roster does not answer, or when `agentRosters` is set but holds no
+   usable URL; and a session that is in a listed
    directory or on a roster stays an agent whatever an earlier declaration
    said. So an agent cannot declare itself human. The cost: a person who works
    in a listed directory is treated as an agent there (their insights are held
@@ -230,10 +255,24 @@ prompts a few seconds apart look like a conversation whoever sends them.
 2. **A roster lists the session id.** A roster is a URL that returns, as
    JSON, the agent sessions that are running now. Whatever program starts
    your agent sessions (an orchestrator, a job runner, a CI system) can
-   publish one; Undertow only reads it. The body is `{"sessions": [...]}`,
-   `{"contexts": [...]}` or a bare array, each entry with a string `sessionId`
-   (or `session_id`) and optionally `name` and `kind`. An entry that has a `kind` counts only when it is one of
-   `agentRosterKinds`. The Keeper asks at Stop, after the hook response has
+   publish one; Undertow only reads it, with a plain `GET` and no headers of
+   its own. The answer is HTTP 200 with
+
+   ```json
+   { "sessions": [ { "session_id": "<id as the hooks send it>", "name": "<label>", "kind": "<kind>" } ] }
+   ```
+
+   or the same list as a bare array. `session_id` is required; `name`
+   (shown in logs and in `GET /undertow/keeper`) and `kind` are optional.
+   Every entry is an agent session. `agentRosterKinds` is for a roster that
+   also lists sessions which are not agents: its default `[]` means kind is
+   not looked at, and when it is not empty an entry that has a `kind` counts
+   only if that kind is listed (an entry with no `kind` always counts). Also
+   accepted, for endpoints written to an earlier shape: the list under
+   `contexts`, and `sessionId` for the id. Anything else (no answer in 1.5
+   seconds, a status other than 200-299, a body that is not this JSON) means
+   the roster did not answer. The contract is at the top of
+   `service/agent-roster.js`. The Keeper asks at Stop, after the hook response has
    been sent, and before deciding a release; each roster gets 1.5 seconds and
    the combined answer is cached for 60 (5 when a roster did not answer). A
    hit is remembered in the ledger (`keeper.markAgent` sets `agentFlag`), so a
@@ -241,23 +280,60 @@ prompts a few seconds apart look like a conversation whoever sends them.
    answer keeps counting with the last list it gave, so a session it listed a
    minute ago is still an agent while the program behind the roster restarts.
 3. **Its cwd contains an entry of `agentCwdPatterns`** (case-insensitive
-   substrings). This is for an agent that is on no roster.
+   substrings). This is for an agent that is on no roster. Paths and patterns
+   are compared in lower case with `/` for either separator and no trailing
+   separator, so `agent-runs/bot1`, `agent-runs\bot1` and `agent-runs/bot1/`
+   match the same folders. A match is remembered on the session's ledger
+   entry: once any event of a session came from a listed folder, the session
+   stays an agent session whatever folder its other events name, for as long
+   as that pattern is configured.
 
 **When a roster does not answer** and the session is on its last good list
-neither, nobody can say who the session is, and it may be a person's. Its turn
-is then **held as unknown**: summarized by the ordinary prompt, and
-**everything it offers is written to the held tier, whatever its kind**, with
-`origin_kind: 'unknown'` and no `durable_kind`. The durable-kinds rule and the
-agent prompt below apply only to a session known to be an agent. A held insight
-can be released; one written live cannot be taken back. **Nothing such a turn
-offers is dropped, and nothing of it goes live:**
+neither, nobody can say who the session is. `agentRosterUnreachable` decides
+what it is taken for. The same applies when `agentRosters` is set but holds no
+usable URL.
+
+- **`"live"` (the default): a person's.** Its insights, updates and tool-event
+  ingests are written as usual, so a roster outage never costs a person their
+  memory. The price: an agent session first seen during the outage writes live
+  until the roster answers again. Nothing confirmed that such a turn was a
+  person's, so the new insights and topic neurons it writes carry
+  `origin_kind: 'roster-unanswered'` instead of `'human'`, and can be found
+  later:
+
+  ```cypher
+  MATCH (n:Neuron) WHERE n.origin_kind = 'roster-unanswered'
+  RETURN n.name, n.origin_session, n.created_at ORDER BY n.created_at DESC;
+  ```
+
+  Tool-event ingests and updates that supersede an existing neuron record no
+  `origin_kind`, so they are not marked. `GET /undertow/keeper` counts these
+  answers (`rosterUnreachable`) and lists the sessions concerned
+  (`rosterUnansweredSessions`, below); the log has one warning a minute at
+  most.
+- **`"hold"`: unknown.** The turn is **held as unknown**: summarized by the
+  ordinary prompt, and **everything it offers is written to the held tier,
+  whatever its kind**, with `origin_kind: 'unknown'` and no `durable_kind`. Its
+  tool-event ingests are dropped. The durable-kinds rule and the agent prompt
+  below apply only to a session known to be an agent. A held insight can be
+  released; one written live cannot be taken back.
+
+Whichever is set, releasing a held neuron and declaring a session human wait
+for the roster: both are refused while it does not answer.
+
+Under `"hold"`, **nothing such a turn offers is dropped, and nothing of it goes
+live:**
 
 - An **update to an existing neuron** is held as a carrier neuron named
   `Update: <target> (<uid8>)`, with `held_update_of` naming the neuron it
   would update. The live neuron is not touched. Releasing the carrier applies
   it as the usual supersession of the live target and removes the carrier; if
   the target no longer exists, the carrier is released as an ordinary neuron.
-  `GET /undertow/held` marks these with `update_of`.
+  `GET /undertow/held` marks these with `update_of`. A carrier is made only
+  for a neuron that was shown to the session in that turn, the same rule as
+  for an update applied at once. An update that names any other neuron is
+  held as a new insight under the name it gave, so releasing it can never
+  replace a live neuron the turn was not shown.
 - The **connections** an insight offered are kept as data on the held neuron
   (`held_connections`). On release the edges are made to the targets that
   exist in the live graph, and the release answer says how many
@@ -271,22 +347,36 @@ Everything else is a human session and behaves exactly as before. A person's
 own session is on no roster, so they can work in any directory without being
 treated as an agent, unless that directory is listed.
 
-**Config** (`daemons.keeper` in `service/daemon-config.json`; read at service
-start, so a change needs a restart):
+**Config** (`daemons.keeper` in the install's own `service/daemon-config.json`;
+the Keeper reads its settings once, at service start, so a change needs a
+restart, also one made through `POST /undertow/daemon-config/keeper`). The
+values below are the defaults, except the roster URL, which is an example:
 
 ```json
 {
-  "agentRosters": ["http://127.0.0.1:8080/sessions"],
-  "agentRosterKinds": ["spawned"],
-  "agentCwdPatterns": [],
-  "agentInsights": false,
-  "agentIngest": false
+  "daemons": {
+    "keeper": {
+      "agentRosters": ["http://127.0.0.1:8080/sessions"],
+      "agentRosterKinds": [],
+      "agentRosterUnreachable": "live",
+      "agentCwdPatterns": [],
+      "agentInsights": false,
+      "agentIngest": false
+    }
+  }
 }
 ```
 
+A list-valued setting that is not a list is ignored with a warning.
+`agentRosters` is checked more strictly: entries that are not http(s) URLs are
+dropped with a warning, and a value that was set but holds no usable URL is
+not read as "no roster". It is reported at startup and as `agentRoster:
+"invalid"` in `GET /undertow/keeper`, and until it is fixed no held neuron is
+released and no session can be declared human.
+
 The lists ship empty: **a deployment that runs agents must configure a roster,
 list a directory, or declare the sessions, or every session is treated as
-human.** `agentInsights` is the off switch for this whole mechanism: `false`
+human and writes to the live graph.** `agentInsights` is the off switch for this whole mechanism: `false`
 (the default) sends what an agent session writes through the held tier
 described below; `true` summarizes an agent session like a person's, as
 before this mechanism existed.
@@ -303,7 +393,12 @@ session's tier, unless that tier is `off`.
 **Seeing it.** The service logs one line when a roster flags a session, and
 one the first time a session is classed agent, saying by which rule.
 `GET /undertow/keeper` lists flagged sessions under `agentSessions`, recent
-sessions with their `kind` and `why`, and a `held` block of counters since
+sessions with their `kind` and `why`, the roster state `agentRoster` (`off`:
+none configured; `configured`; `invalid`: the setting holds no usable URL),
+`rosterUnreachable` (how often a roster gave no answer for a session it never
+listed), `rosterUnansweredSessions` (the sessions taken for a person's under
+`"live"` because no roster answered: full session id, first and last time,
+count; the newest 100, since the last restart), and a `held` block of counters since
 the last restart: agent turns summarized, turns where the model offered no
 insight, insights offered, dropped for no durable kind, skipped because the
 name was taken, written to the held tier, turns held as unknown with the
@@ -316,9 +411,9 @@ detection and train of thought.
 the agent read: a file, a web page, a message, a notification. Turned into a
 neuron, that text can later be flashed into any other session. So a
 PostToolUse ingest from an agent session is dropped before Gobble sees it, at
-the conscious tier and at the observer tier alike, and so is one from a
-session a configured roster could not answer for: a lost tool-output episode
-costs nothing, and a wrongly kept one cannot be taken back. With no roster
+the conscious tier and at the observer tier alike. One from a session a
+configured roster could not answer for is written as usual under
+`agentRosterUnreachable: "live"` and dropped under `"hold"`. With no roster
 configured and no cwd match, Gobble behaves as before. `agentIngest: true`
 turns this off. The explicit ingest endpoints (`/undertow/external-ingest`,
 `/undertow/ingest-url`, `/undertow/ingest-file`) are deliberate calls and are
@@ -333,8 +428,8 @@ kinds of write, and only one of them is gated.
 - **Involuntary:** the PostToolUse hook fires on every tool call, whether or
   not anyone meant to remember anything. Everything above applies to it
   unchanged: the tier gate, the habituated-turn skip, and no writes from an
-  agent session or from one a roster could not answer for. An idle agent's
-  ticks create nothing.
+  agent session (nor, under `"hold"`, from one a roster could not answer
+  for). An idle agent's ticks create nothing.
 - **Deliberate:** an agent calls the `undertow_ingest` MCP tool because it
   decided something is worth remembering. That is accepted from **any**
   session, an agent's, a candidate's or one the Keeper has never seen, and
@@ -366,7 +461,7 @@ A deliberate ingest:
   is already known to work in, otherwise the folder the caller reported
   (`caller_cwd`, or `cwd`), otherwise `general`.
 - **is still refused from an excluded folder.** Tier `off` (a session or a
-  folder) is refused by `offPlaceGuard` before the route runs.
+  folder) is refused by `offGuard` before the route runs.
 - is logged once when accepted, with the first 8 characters of the session id
   and the tool name, no content.
 
@@ -404,7 +499,8 @@ authentication. The built-in `/mcp` endpoint additionally offers
 - **No actor names.** The prompt tells the model not to say who did, said or
   decided something. Who wrote it is recorded by the system instead:
   `origin_session` (the session id) and `origin_kind: 'agent'` (or
-  `'unknown'` for a turn held because a roster did not answer). A person's
+  `'unknown'` for a turn held because a roster did not answer, under
+  `"hold"`). A person's
   words relayed inside an agent session are therefore marked as coming from an
   agent session, and are held like the rest.
 
@@ -439,17 +535,25 @@ with verdict `used` or `useful` and a `session_id`. All of these must hold:
   Keeper has seen a hook payload (one carrying `hook_event_name`) for it. An id
   made known by a bare POST does not qualify, and an `undertow_query` MCP call
   creates no entry at all;
-- **a roster is configured, answers, and does not list the session.**
+- **if a roster is configured: it answers, and does not list the session.**
   The rosters are asked on every release, also for a session declared human:
-  an agent a roster lists cannot release even before its first Stop, and when
-  a roster does not answer every session is refused (try again);
+  an agent a roster lists cannot release even before its first Stop, and while
+  a roster does not answer every session is refused (try again), whatever
+  `agentRosterUnreachable` says. A roster setting that holds no usable URL
+  refuses every release until it is fixed;
 - the session is not an agent by declaration or by cwd (the request's `cwd`
-  when it sends one, otherwise the one in the ledger).
+  or the one in the ledger: a match on either makes it an agent).
 
-**With no roster configured, nothing is released through these endpoints:**
-nobody can vouch that the caller is not an agent. On such a deployment a held
-neuron reaches the live graph only when an operator changes its `namespace` in
-the database directly.
+**With no roster configured, the first and the last rule are all there is to go
+on, and they decide.** On an install that marks agents only by folder or by
+declaration, any other session whose hooks reach Undertow counts as a person's
+and may release.
+
+**What "hook-driven" is worth.** The first rule keeps a neuron from being
+released by accident: by a tool call that carries an invented session id, or
+by a script that never ran a session. It is not a security boundary.
+A hook payload is an HTTP request like any other, so a caller on the loopback
+interface that posts one with `hook_event_name` set makes its id qualify.
 
 A chase or verdict that fails any of this releases nothing: the response says
 the neuron is held and why (`status: "held"`), nothing is rewarded and a
