@@ -615,7 +615,11 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
       log('summarize', 'info', `${leftOver.length} flash entr${leftOver.length === 1 ? 'y' : 'ies'} left over from an earlier turn: closed with no verdict`);
     }
   }
-  const recentFlashes = evaluated.flatMap(f => f.flashes);
+  // The flashes as the session saw them, each once. An entry holds one row per
+  // neuron, so a flash drawn from three neurons is three rows with the same
+  // text; the judge is shown the text once. Its verdict is still applied to
+  // every row of the entry that carries that text (neuronsFor, below).
+  const recentFlashes = [...new Set(evaluated.flatMap(f => f.flashes))];
   // The names of the neurons behind those flashes. An update is applied by exact
   // neuron name, and most flash lines do not carry one, so the summarizer is
   // given the names, but only of neurons that were shown: an entry that records
