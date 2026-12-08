@@ -1061,7 +1061,7 @@
       <article class="daemon" tabindex="0" data-daemon="impulse"><div class="portrait" style="background-image:url('../docs/daemons/impulse.jpg')"></div><span class="num">ii.</span><h3 class="name">Impulse</h3><p class="role">Upstream · Reactive</p><p class="desc">The flash-crafting pipeline — vector search, graph traversal, scoring, Haiku judgment.</p><p class="when">UserPromptSubmit</p></article>
       <article class="daemon" tabindex="0" data-daemon="gobble"><div class="portrait" style="background-image:url('../docs/daemons/gobble.jpg')"></div><span class="num">iii.</span><h3 class="name">Gobble</h3><p class="role">Input</p><p class="desc">Consumes tool events, files, URLs. Turns raw activity into typed neurons with bodies.</p><p class="when">PostToolUse</p></article>
       <article class="daemon" tabindex="0" data-daemon="dreamer"><div class="portrait" style="background-image:url('../docs/daemons/dreamer.jpg')"></div><span class="num">iv.</span><h3 class="name">Dreamer</h3><p class="role">Downstream</p><p class="desc">Processes the finished turn — pursuits, train-of-thought, contradiction surfacing.</p><p class="when">Stop hook</p></article>
-      <article class="daemon" tabindex="0" data-daemon="spider"><div class="portrait" style="background-image:url('../docs/daemons/spider.jpg')"></div><span class="num">v.</span><h3 class="name">Spider</h3><p class="role">Downstream · Idle</p><p class="desc">Walks the graph at rest. Discovers edges, prunes weak ones, pre-computes GDS scores.</p><p class="when">Session end</p></article>
+      <article class="daemon" tabindex="0" data-daemon="spider"><div class="portrait" style="background-image:url('../docs/daemons/spider.jpg')"></div><span class="num">v.</span><h3 class="name">Spider</h3><p class="role">Downstream · Idle</p><p class="desc">Walks the graph at rest. Discovers edges, pre-computes GDS scores, and archives unused memories if you switch that on.</p><p class="when">Session end</p></article>
       <article class="daemon" tabindex="0" data-daemon="prowler"><div class="portrait" style="background-image:url('../docs/daemons/prowler.jpg')"></div><span class="num">vi.</span><h3 class="name">Prowler</h3><p class="role">Bidirectional</p><p class="desc">Brave Search for fast lookups; Perplexity for the genuinely research-worthy prompts.</p><p class="when">Query / Stop</p></article>
       <article class="daemon" tabindex="0" data-daemon="janitor"><div class="portrait" style="background-image:url('../docs/daemons/janitor.jpg')"></div><span class="num">vii.</span><h3 class="name">Janitor</h3><p class="role">Downstream · Idle</p><p class="desc">Content-quality pass. Removes thin neurons that slip past the ingestion gate.</p><p class="when">Session end</p></article>
       <article class="daemon" tabindex="0" data-daemon="tapestry"><div class="portrait" style="background-image:url('../docs/daemons/tapestry.jpg')"></div><span class="num">viii.</span><h3 class="name">Tapestry</h3><p class="role">Projection</p><p class="desc">Materializes the graph into a navigable Obsidian vault. One page per neuron, wikilinks for synapses, cluster pages from communities.</p><p class="when">Manual</p></article>
@@ -1198,11 +1198,14 @@
           API key, and are billed to that key,
           <strong>separately from a Claude Code subscription</strong>.
           Embeddings go to Google's Gemini API unless you switch to the
-          local model. Prowler's web research uses Brave Search and
-          Perplexity, and only if you give it their keys. Haiku does most
-          of the work; what it costs depends on how much you use your
-          agent, so watch your API usage for the first few days. Nothing
-          else phones home.
+          local model, which is downloaded once from the Hugging Face Hub
+          (or a mirror you name) and then runs on your machine. Prowler's
+          web research uses Brave Search and Perplexity, and only if you
+          give it their keys. Haiku does most of the work; what it costs
+          depends on how much you use your agent, so watch your API usage
+          for the first few days. Beyond that, the service makes a request
+          only where you point it: a URL you ask it to ingest, and an
+          agent roster if you configure one. It sends no telemetry.
         </p>
       </div>
 
@@ -1290,8 +1293,9 @@
     <div class="grid" style="margin-top: 56px;">
       <p class="blurb">
         Undertow runs as a local Node service. Neo4j ships in a
-        Docker container. The graph stays on your machine; only
-        the model and embedding calls that judge it go out. After install,
+        Docker container. The graph stays on your machine; what goes
+        out is the text sent in model calls, in embedding calls unless you
+        use the local model, and in web research if you enable it. After install,
         the daemons take over and you stop thinking about memory.
       </p>
 <pre><span class="c"># 1. clone the repo</span>

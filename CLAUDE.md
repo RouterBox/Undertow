@@ -16,7 +16,7 @@ Undertow is a swarm of 8 named daemons that each play a role in the subconscious
 | **Impulse** | Upstream (reactive) | Flash-crafting pipeline — vector search, scoring, Haiku judgment | UserPromptSubmit |
 | **Gobble** | Input | Memory ingestion from tool events | PostToolUse |
 | **Dreamer** | Downstream | Turn processing, pursuit detection, train-of-thought | Stop hook |
-| **Spider** | Downstream | Edge discovery, pruning, GDS score pre-computation | Session end |
+| **Spider** | Downstream | Edge discovery, opt-in pruning (archives, never deletes), GDS score pre-computation | Session end |
 | **Prowler** | Upstream + Downstream | Brave Search (fast) + Perplexity (deep research) | Query / Stop |
 | **Janitor** | Downstream | Content-quality cleanup of garbage neurons | Session end |
 | **Tapestry** | Projection | Materializes graph to Obsidian vault | Manual / session end |
@@ -24,7 +24,7 @@ Undertow is a swarm of 8 named daemons that each play a role in the subconscious
 ## Architecture
 
 ```
-Hooks (settings.json) → Undertow Service (localhost:3030) → Haiku/Sonnet → Neo4j (localhost:7687)
+Hooks (settings.json) → Undertow Service (localhost:3030) → Haiku/Sonnet → Neo4j (127.0.0.1:7687)
                                   ↕                              ↕
                           Daemon Plugin System           Gemini Embeddings
                     (8 daemons in service/daemons/)       (vector search)
@@ -33,7 +33,7 @@ Hooks (settings.json) → Undertow Service (localhost:3030) → Haiku/Sonnet →
 - **Neo4j** runs in Docker with APOC + GDS plugins. Data persists in `neo4j_data` volume.
 - **Undertow service** is a Node.js/Express HTTP server in `service/` (paths in this file are relative to the repo root).
 - **Hooks** in `~/.claude/settings.json` — UserPromptSubmit, SessionStart, PostToolUse, Stop, PostCompact.
-- **Daemons** are pluggable modules in `service/daemons/`, configured via `service/daemon-config.json`.
+- **Daemons** are pluggable modules in `service/daemons/`. Their shipped defaults are in `service/daemon-config.default.json` (tracked; never edit it). An install's own settings go in `service/daemon-config.json` (not tracked, only the keys that differ, merged over the defaults one level deep). See "Daemon settings" in `README.md`.
 - **Vector search** via Gemini `gemini-embedding-001` (3072 dims, cosine similarity), or an in-process local model with `EMBEDDINGS_PROVIDER=local`.
 
 ## Flash Modes
@@ -46,6 +46,8 @@ Undertow has four flash modes controlled via `POST /undertow/mode/:mode`:
 - **`curated`** — Haiku only *selects* (at most 4, often zero) from a numbered candidate list; the injected block is built from the selected neurons themselves: `[type] name: flash`, a ~300-char body preview, a handle (`{name, uid}`), and Haiku's one-line "why". No Cypher. Nothing is injected when nothing is selected. The block ends with a pointer to the MCP tools `undertow_neighbors` (explore a neuron's connections via `GET /undertow/neuron`) and `undertow_feedback` (`POST /undertow/feedback`, verdicts `used` / `useful` / `irrelevant` / `wrong`). Explicit feedback is ground truth for Dreamer's pursuit/dismissal; `wrong` also sets `needs_review` on the neuron (never auto-corrects).
 
 Current default is `haiku` — keeps the context window clean.
+
+In `haiku` and `both` mode the model also says which numbered candidates each flash draws on; at most 3 are recorded per flash. Those neurons are the ones counted as surfaced, judged at Stop, suppressed for the session for `impulse.reflashWindowHours` (default 6, `0` = off, reset by a compaction) and listed for Dreamer as the neurons a correction may supersede. A flash with no named source is injected but counts, judges and suppresses nothing. In `both` mode a neuron shown only as a raw line can later be the source of a flash, and is then counted and judged a second time.
 
 ## Search Pipeline (Impulse Daemon)
 
@@ -66,7 +68,7 @@ A habituated turn is a heartbeat, so no daemon takes a turn there. The Keeper re
 
 ## Domain Scoring
 
-The hook sends `cwd` (working directory). That string, lowercased, is the project key: Undertow does not look at the filesystem or at git. Then:
+The hook sends `cwd` (working directory). That string, lowercased, is the project key: Undertow does not look at the filesystem or at git. A neuron is in the session's project when its key is the same folder, a folder above it or a folder below it; the upper folder must be at least 3 path segments deep and not a home directory, so a shallow key (`/srv/app`) matches only itself. Untagged and `general` neurons are in every project. Then:
 - **Same-project neurons** get 1.5x score boost
 - **Cross-project neurons** get 0.6x penalty
 - **Cross-project dismissals** are neutral — no penalty for being in the wrong domain
@@ -87,7 +89,7 @@ bash start.sh
 node service/server.js
 ```
 
-Health check: `curl http://localhost:3030/health`
+Health check: `curl http://localhost:3030/health` (`status` is `ok`, `degraded` when embedding or model calls fail, with the cause under `degraded`, `embeddings` and `llm`, or `error` when Neo4j is unreachable)
 
 ## Key Files
 
@@ -105,7 +107,9 @@ Health check: `curl http://localhost:3030/health`
 | `service/daemons/prowler.js` | Web research |
 | `service/daemons/janitor.js` | Content cleanup |
 | `service/daemons/tapestry.js` | Obsidian vault projection |
-| `service/daemon-config.json` | Daemon toggles + config |
+| `service/daemon-config.default.json` | Shipped daemon defaults (tracked, never written by the service) |
+| `service/daemon-config.json` | This install's daemon settings (local, not tracked, optional) |
+| `service/daemons/loader.js` | Loads and merges the two config files |
 | `service/embeddings.js` | Embedding helper (Gemini or local) |
 | `service/backfill-embeddings.js` | Embedding backfill script |
 | `service/ingest-history.js` | Historical JSONL ingestion |
@@ -118,7 +122,7 @@ Health check: `curl http://localhost:3030/health`
 ## Neo4j Access
 
 - **Browser:** http://localhost:7474
-- **Bolt:** bolt://localhost:7687
+- **Bolt:** bolt://127.0.0.1:7687 (the service's default; the container's port is published on the IPv4 loopback address only)
 - **Auth:** `$NEO4J_USER` (default `neo4j`) / `$NEO4J_PASS` (the value you set in `service/.env`)
 - **Vector index:** `neuron_embedding`, cosine similarity, 3072 dims with Gemini (384 with the default local model)
 
@@ -219,7 +223,7 @@ Ingestion and summarize prompts enforce this. Neurons without substantive bodies
 - Flash threshold raised (silence is accuracy)
 - Graph theory research applied (9 stability improvements)
 - Toggle persistence across restarts
-- Query cache (60s TTL) — deduplicates client retry storms
+- Query cache (60s TTL, per session, folder and namespace) — deduplicates client retry storms
 - Wonder cross-instance isolation (sessionId/cwd validation)
 - Flash monitor midnight rotation bug fixed
 - Meet the Daemons character portraits
