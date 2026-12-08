@@ -134,11 +134,17 @@ const EXCERPT_MAX_CHARS = 6000;
 const EXCERPT_PROMPT_MAX_CHARS = 1000;
 
 // Read the current turn out of a Claude Code JSONL transcript: everything since
-// the last real user prompt. Returns { prompt, reply } where reply holds one item
+// the last prompt. Returns { prompt, reply, origin } where reply holds one item
 // per assistant text block ({ text }) or tool call ({ tool }), injected flash
-// blocks stripped, and origin: the turnOrigin Claude Code stamps on the latest
+// blocks stripped, and origin is the turnOrigin Claude Code stamps on that
 // prompt line ('human', 'scheduled', 'task_notification', ...; null when absent).
 // Returns null when the text is not JSONL or holds no messages.
+//
+// What starts a turn: a user line with text that is not harness text. Harness
+// text (system reminders and the like) is isMeta and carries no turnOrigin. A
+// scheduled wakeup's prompt is isMeta too, but it carries a turnOrigin, and it
+// starts a turn like any other prompt: skipping it left the replies of every
+// turn since the last typed prompt in the current one.
 function parseTurn(raw) {
   let prompt = null;
   let reply = [];
@@ -149,15 +155,15 @@ function parseTurn(raw) {
     try { entry = JSON.parse(line); } catch { continue; }
     // Only real conversation lines; other envelopes can carry a message too.
     if (!entry || (entry.type !== 'user' && entry.type !== 'assistant')) continue;
-    // Read before the isMeta skip: a scheduled wakeup's prompt line is isMeta.
-    if (entry.type === 'user' && !entry.isSidechain && typeof entry.turnOrigin === 'string') origin = entry.turnOrigin;
-    if (entry.isSidechain || entry.isMeta || entry.isCompactSummary) continue;
+    if (entry.isSidechain || entry.isCompactSummary) continue;
+    const hasOrigin = typeof entry.turnOrigin === 'string';
+    if (entry.isMeta && !(entry.type === 'user' && hasOrigin)) continue;
     const content = entry.message?.content;
     const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : [];
     if (entry.type === 'user') {
       // A user line holding only tool_result blocks is not a prompt.
       const text = stripUndertowInjections(blocks.filter(b => b?.type === 'text').map(b => b.text || '').join('\n')).trim();
-      if (text) { prompt = text; reply = []; }
+      if (text) { prompt = text; reply = []; origin = hasOrigin ? entry.turnOrigin : null; }
       continue;
     }
     for (const b of blocks) {
