@@ -756,6 +756,55 @@ test('a held update is made only for a neuron shown this turn; one that names an
   }
 });
 
+test('a held update that names a live neuron nobody was shown is held under a name of its own, even when it overlaps a shown neuron', async () => {
+  const realFetch = globalThis.fetch;
+  keeper.init({ daemonConfig: { ...BASE_CFG, agentRosters: ['http://roster/'], agentRosterUnreachable: 'hold' } });
+  try {
+    resetRosterCache();
+    globalThis.fetch = rosterDown;
+    const before = heldCounters();
+    const sid = id('stop-unknown-update-name-taken');
+    hookSession(sid);
+    const h = stopDeps(sid, 'C:/work/app', {
+      insights: [],
+      updates: [
+        { existing_name: 'Breaker trip point', flash_summary: 'The breaker trips at 92 degrees', body: 'The breaker trips at 92 degrees now. It was moved after the last outage.', reason: 'changed' }
+      ]
+    });
+    // 'Breaker limit' was shown this turn; the update guessed another name, which a live neuron has.
+    h.deps.session.pendingFlashes.push(shownEntry(['Breaker limit']));
+    const logs = [];
+    h.deps.log = (source, level, msg) => logs.push(msg);
+    h.deps.runCypher = async (q, p) => {
+      h.calls.push({ q, p });
+      if (/n\.name IN \$names/.test(q)) {
+        return [{ name: 'Breaker limit', uid: 'shown-uid', flash_summary: 'The breaker trips at 94 degrees', body: 'The breaker trips at 94 degrees. It was set after the last outage.' }];
+      }
+      if (/RETURN n\.name LIMIT 1/.test(q) && p?.name === 'Breaker trip point') return [{ 'n.name': 'Breaker trip point' }];
+      return [];
+    };
+    await summarizeForTurn(h.deps, keeper);
+
+    const all = createdBy(h);
+    assert.ok(all.every(p => p.ns === HELD_NAMESPACE), 'nothing goes live');
+    assert.ok(!all.some(p => p.target), 'no carrier: the update named no neuron shown this turn');
+    const insights = all.filter(p => !p.target);
+    assert.equal(insights.length, 1, 'the correction is kept, not dropped as a taken name or an echo');
+    assert.match(insights[0].name, /^Breaker trip point \(held \S+\)$/);
+    assert.equal(insights[0].flash, 'The breaker trips at 92 degrees');
+    assert.ok(logs.some(m => /held update not made: it names no neuron shown/.test(m)), 'the refusal is logged');
+    assert.ok(logs.some(m => /held update kept under a name of its own/.test(m)));
+    const after = heldCounters();
+    assert.equal(after.heldWritten - before.heldWritten, 1);
+    assert.equal(after.skippedNameTaken - before.skippedNameTaken, 0);
+    assert.equal(after.skippedEcho - before.skippedEcho, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+    resetRosterCache();
+    keeper.init({ daemonConfig: BASE_CFG });
+  }
+});
+
 test('Stop for a session known to be an agent: the strict prompt, and an insight with no durable kind is still dropped', async () => {
   const sid = id('stop-known-agent');
   hookSession(sid);
