@@ -829,4 +829,4 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
   return { responseJson: {}, session };
 }
 
-export { QUERY_SYSTEM_PROMPT, QUERY_SYSTEM_PROMPT_CURATED, handleQuery, mapCwdToProject, isNeuronInProject };
+export { QUERY_SYSTEM_PROMPT, QUERY_SYSTEM_PROMPT_CURATED, handleQuery, mapCwdToProject, isNeuronInProject, UNJUDGED_KEEP_MS };
