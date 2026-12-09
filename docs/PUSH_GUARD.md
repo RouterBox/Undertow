@@ -10,7 +10,7 @@ sh scripts/install-hooks.sh
 
 This copies the script to `<git dir>/hooks/pre-push`. Linked worktrees share that hooks folder, so one install covers them all. Run it again after the script changes: the installed hook is a copy, so it does not depend on which branch is checked out, and a branch cannot change the guard that checks it.
 
-A `pre-push` hook that was already there (Git LFS installs one) is moved to `pre-push.before-guard` and stays in use: when the guard has nothing against a push, it runs that hook with the same arguments and the same input, and the push fails if that hook fails. A push the guard refuses never reaches it. If both a foreign `pre-push` and a `pre-push.before-guard` exist, the installer stops and asks you to merge them by hand.
+A `pre-push` hook that was already there (Git LFS installs one) is moved to `pre-push.before-guard` and stays in use: when the guard has nothing against a push, it runs that hook with the same arguments and the same input, and the push fails if that hook fails. A push the guard refuses never reaches it. If the kept hook is not executable, the guard says so on every push and goes on without it, as git does for a hook that is not executable. If both a foreign `pre-push` and a `pre-push.before-guard` exist, the installer stops and asks you to merge them by hand.
 
 It needs git, a POSIX shell, `grep`, `sed`, `awk`, `sort`, `tr`, `cat`, `mkdir` and `rm` (Git Bash on Windows has them).
 
@@ -28,11 +28,11 @@ For every ref being pushed, the guard looks at the commits the remote does not h
 - the **commit message**;
 - the **path** of every file the commit adds or changes, binary files included;
 - the **whole new content of files git does not diff as text**: binary files, UTF-16 text, and files with the `-diff` attribute. NUL bytes are dropped first, so UTF-16 text reads as text. These files are searched for user-folder paths, secret shapes and private patterns, not for session ids or session links, because image and document formats carry ids of their own;
-- the **author and committer e-mail**, and any address in a **trailer** of the message (`Signed-off-by: Name <address>` and the like), only against the local `private-emails` file.
+- the **author and committer e-mail**, and every address on a **trailer** line of the message (`Signed-off-by: Name <address>`, `Cc: address`, and the like; bracketed or bare, several per line), only against the local `private-emails` file.
 
 A file that was only renamed, with its content unchanged, is not read again: only its new path is searched.
 
-When the pushed ref is an **annotated tag**, it also reads the tag's message and the tagger's e-mail. The **name of every pushed branch and tag** is matched against the local `private-patterns` file.
+When the pushed ref is an **annotated tag**, it also reads the tag's message and the tagger's e-mail. A ref (usually a tag) that names a **blob or a tree** instead of a commit publishes that content with no commit around it: a blob is searched whole, and a tree by the path and whole content of every file in it, through all the rules. The **name of every pushed branch and tag** is matched against the local `private-patterns` file.
 
 The push is refused when any of these appear:
 
@@ -57,7 +57,7 @@ Refused:
 - behind a drive (`X:`, `/x/` or `/mnt/x/`), with either slash and in any letter case: `X:\Users\<name>` and the same with `home`;
 - without a drive, spelled as macOS and Linux spell them and with something under the folder: `/Users/<name>/<more>` and `/home/<name>/<more>`, where `<more>` may also start with `%`, `<`, `$`, `{`, `~` or `*`. The home tree may sit under `/nfs`, `/var`, `/export` or `/net`, or behind `..` (`../home/<name>/<more>`);
 - a name with a character outside ASCII, even with nothing under it; and a `/Users` name with a space in it, up to the space (`/Users/<first> <last>/`);
-- with nothing under it, when it is the value of a key named `home`, `homedir` or `home_dir` in any letter case (`HOME=/home/<name>`, `"homedir": "/Users/<name>"`) or the argument of `cd`;
+- with nothing under it, when it is the value of a key named exactly `home`, `homedir` or `home_dir` in any letter case (not `userHome` or `welcomeHome`) (`HOME=/home/<name>`, `"homedir": "/Users/<name>"`) or the argument of `cd`;
 - the same after a one-letter option (`-I/home/<name>/<more>`), after `@` (`curl -d @/home/<name>/<file>`), and after an escaped newline, return or tab inside a string (`\n/home/<name>/<more>`);
 - the dashed form the Claude Code CLI writes in project directory names (`X--Users-<name>-...`), in any letter case.
 
@@ -107,7 +107,7 @@ Each is a prefix or form that a provider gives its keys, at the start of a word 
 | `sk-` key | `sk-proj-`, `sk-svcacct-`, `sk-admin-` or `sk-or-v1-` and 32 or more characters; or `sk-` and 32 or more letters and digits |
 | `sk_` / `rk_` key | `sk_live_`, `sk_test_`, `rk_live_` or `rk_test_` and 20 or more letters and digits |
 | Perplexity key | `pplx-` and 32 or more letters and digits |
-| URL with a password | `<scheme>://<user>:<password>@`, the scheme in any letter case: PostgreSQL, MySQL, MariaDB, MongoDB, Redis, AMQP, SQL Server, Oracle, Neo4j and Bolt URLs, with or without a driver (`postgresql+psycopg2://`, `mongodb+srv://`), and `http://` and `https://` URLs |
+| URL with a password | `<scheme>://<user>:<password>@` for any scheme (`https`, `ftp`, `sftp`, `smtp`, `ldap`, `clickhouse`, ...), in any letter case; database URLs (PostgreSQL, MySQL, MariaDB, MongoDB, Redis, AMQP, SQL Server, Oracle, Neo4j, Bolt) also with a driver (`postgresql+psycopg2://`, `mongodb+srv://`) |
 
 Not refused, for every shape but the URL:
 
@@ -121,7 +121,7 @@ Not refused, for a URL with a password:
 - a password without a digit that holds one of the words `password`, `passwd`, `secret`, `changeme`, `example`, `placeholder`, `redacted`, `your`, in any letter case (`YOUR_PASSWORD`, `mysecretpassword`). With a digit in it, it is refused (`SuperSecret2024!`);
 - a password that is one of the stock words, in any letter case: `pass`, `pw`, `pwd`, `test`, `user`, `username`, `root`, `admin`, `guest`, `token`, `key`, `apikey`, `api_key`, `pat`, `postgres`, `mysql`, `mariadb`, `mongo`, `mongodb`, `redis`, `rabbitmq`, `neo4j`, `sa`, `foo`, `bar`, or only `x`, `*` or `.` characters.
 
-The password runs to the last `@` before whitespace, `?`, `#`, a comma or a quote, so a password may itself hold `@`. In an `http(s)` URL it also ends at the first `/`, so `https://host:8443/@scope/package` is not taken for one.
+The password runs to the last `@` before whitespace, `?`, `#`, a comma, a quote or a `/`, so a password may itself hold `@`, and `https://host:8443/@scope/package` is not taken for one. In a database URL the password may also hold `/`.
 
 A JSON Web Token in a test fixture and a provider's published test key are refused like real ones: the guard cannot tell them apart. Assemble such values at run time in tests, add the line to the [allow list](#a-false-positive-that-keeps-coming-back), or use the [reviewed exception](#a-reviewed-exception).
 
@@ -160,11 +160,11 @@ The tracking refs that count are those of **the remote being pushed to**, and th
 The remote being pushed to is found by name: git tells the hook which configured remote the push goes to, so fetch and push URLs that are spelled differently (an `insteadOf` or `pushInsteadOf` rewrite, https for fetching and ssh for pushing) are still the same remote. For a push by URL, it is the configured remote with that push URL. These remotes are left out, because their tracking refs may describe a repository other than the one pushed to:
 
 - a remote with an explicit `pushurl`, and a remote with several push URLs;
-- a remote that says a pushed branch does not exist while this clone has a tracking ref for that branch. That is what a remote looks like after `git remote set-url` pointed it at another repository: the old tracking refs are still there. The guard says so, and checks the whole history. If the branch was merely deleted on the remote, `git fetch --prune <remote>` brings the tracking refs up to date.
+- a remote that says a pushed branch does not exist while this clone has a tracking ref for that branch. That is what a remote looks like after `git remote set-url` pointed it at another repository: the old tracking refs are still there. The guard says so, and checks the whole history. It is also what a branch looks like that the host deleted after its pull request was merged: then old, already published commits can be refused, and the refusal ends with `if these commits are already on <remote>, run git fetch --prune <remote> and push again`.
 
 List such a remote in `public-remotes` if what it has is public.
 
-The trade-off that remains: the guard trusts this clone's remote-tracking refs as the record of what a remote has. They are written by a fetch or by a push that went through, but a tracking ref that was set by hand can excuse a commit the remote does not in fact have. And after `git remote set-url`, a push of a branch name the old repository never had is not noticed: run `git fetch --prune <remote>` after changing a remote's URL. The guard makes no network calls.
+The trade-off that remains: the guard trusts this clone's remote-tracking refs as the record of what a remote has. They are written by a fetch or by a push that went through, but a tracking ref that was set by hand can excuse a commit the remote does not in fact have. And after `git remote set-url`, a push that names only refs the old repository never had (a tag pushed first, or a new branch name) is not noticed: the old tracking refs still count, so history the old repository had reaches the new one unchecked. Run `git fetch --prune <remote>` after changing a remote's URL. Treating every such push as suspect would check the whole history on every new branch, so the guard does not. It makes no network calls.
 
 An annotated tag object is read on every push of that tag, unless it is listed in the exception below.
 
@@ -182,7 +182,7 @@ The same line helps when one repository is reached under two remotes, or when a 
 
 ## It fails closed
 
-If a git, grep, sed or awk command fails, the push is refused: for example when the remote's current commit is not in the local repository (fetch first), when a line of `private-patterns`, `private-emails` or `guard-allow` is not a valid regular expression, when a changed binary file cannot be read, when a pushed commit is missing from what git printed, or when the temporary directory cannot be written (a full disk).
+If a git, grep, sed or awk command fails, the push is refused: for example when the remote's current commit is not in the local repository (fetch first), when a line of `private-patterns`, `private-emails` or `guard-allow` is not a valid regular expression, when a line of `guard-allow` matches an empty line, when a changed binary file cannot be read, when a pushed commit is missing from what git printed, or when the temporary directory cannot be written (a full disk).
 
 ## A false positive that keeps coming back
 
@@ -194,7 +194,7 @@ When a built-in rule keeps refusing something harmless (a test fixture, a route 
 '\.\./home/(components|pages)/
 ```
 
-Each line is an extended regular expression, with letter case kept. A line of searched text that matches one (an added line, a message line, a file path, a line of a binary file) is exempt from the built-in rules: user folders, session ids and links, secret shapes. It is never exempt from `private-patterns`, `private-paths` or `private-emails`, and the list cannot exempt a whole commit. Keep the patterns narrow: everything on a matching line passes the built-in rules.
+Each line is an extended regular expression, with letter case kept. A line of searched text that matches one (an added line, a message line, a file path, a line of a binary file) is exempt from the built-in rules: user folders, session ids and links, secret shapes. It is never exempt from `private-patterns`, `private-paths` or `private-emails`, and the list cannot exempt a whole commit. Keep the patterns narrow: everything on a matching line passes the built-in rules. A line that matches an empty line (`x*`, `a|`, `.*`) would match every line, so the push is refused and the message names that line.
 
 ## A reviewed exception
 
