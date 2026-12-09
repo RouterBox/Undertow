@@ -268,7 +268,7 @@ const daemon = {
     const daemonConfig = getDaemonConfig('spider');
     const batchSize = daemonConfig.sweepBatchSize || 25;
     const randomPasses = daemonConfig.sweepRandomPasses ?? 2;
-    const maxEdges = daemonConfig.maxSweepEdges || 800;
+    const maxEdges = daemonConfig.maxSweepEdges || 2000; // the shipped default
     const startTime = Date.now();
     const ns = namespace;
 

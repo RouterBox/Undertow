@@ -119,7 +119,7 @@ export default {
     if (!braveKey) return [];
 
     session.researchCount = session.researchCount || 0;
-    const maxSearches = daemonConfig.maxSearchesPerSession || 5;
+    const maxSearches = daemonConfig.maxSearchesPerSession || 10; // the shipped default
     if (session.researchCount >= maxSearches) return [];
 
     // Strict gate: only fire on genuinely research-worthy prompts
