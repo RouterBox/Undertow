@@ -333,7 +333,11 @@ live:**
   for a neuron that was shown to the session in that turn, the same rule as
   for an update applied at once. An update that names any other neuron is
   held as a new insight under the name it gave, so releasing it can never
-  replace a live neuron the turn was not shown.
+  replace a live neuron the turn was not shown. When a neuron already has
+  that name (usually the one the update meant), it is held under the name
+  plus a short suffix, `<name> (held <uid8>)`, instead of being dropped: the
+  person who reviews it decides what it corrects. Such an insight is not
+  checked as an echo of the neurons injected into the session.
 - The **connections** an insight offered are kept as data on the held neuron
   (`held_connections`). On release the edges are made to the targets that
   exist in the live graph, and the release answer says how many

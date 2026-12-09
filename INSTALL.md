@@ -201,7 +201,7 @@ Expected response: `{"status":"ok","neo4j":"connected","enabled":true,...}`
 `status` has three values:
 
 - `ok` — Neo4j answers, and neither embeddings nor model calls are failing.
-- `degraded` — Neo4j answers, but embedding calls or model calls are failing. The response adds a `degraded` list with one entry per cause:
+- `degraded` — Neo4j answers, but embedding calls are failing, or a model is failing or unreachable (`llm.state` below). The response adds a `degraded` list with one entry per cause:
   - `embeddings: <reason>`, the reason being `quota`, `auth`, `network`, `error`, or `model-load` (the local model could not be loaded; the load is tried again 10 minutes later, on the next embedding call). `embeddings` carries the details. Flashes still work, from keyword search instead of vector search, and the status returns to `ok` by itself after the next embedding call that succeeds.
   - `llm: <what is wrong>`, naming the model ids. `llm` carries the details.
 - `error` (HTTP 503) — Neo4j cannot be reached.
@@ -211,7 +211,8 @@ An embedding provider that is not set up at all (no `GEMINI_API_KEY` with the Ge
 `llm` reports the model calls since the service started:
 
 - `state`: `untested` (no model called yet), `ok`, `failing` or `unreachable`. Only the last two make the status `degraded`.
-- `failing`: the model ids the provider rejects (HTTP 400, 401, 402, 403, 404, 413 or 422: an unknown model id, a refused parameter, a bad key). A model stays here until a call to it works. Calls to it return nothing and no other model is tried, so the fix is in the configuration: the key, or `UNDERTOW_QUERY_MODEL`, `UNDERTOW_INGEST_MODEL`, `UNDERTOW_SUMMARIZE_MODEL`.
+- `failing`: the model ids the provider rejects (HTTP 400, 401, 402, 403 or 404: an unknown model id, a refused parameter, a bad key). A model stays here until a call to it works. Calls to it return nothing and no other model is tried, so the fix is in the configuration: the key, or `UNDERTOW_QUERY_MODEL`, `UNDERTOW_INGEST_MODEL`, `UNDERTOW_SUMMARIZE_MODEL`. The service log says `MODEL CALL REJECTED`, and the `degraded` entry says to check the model id and the key.
+- HTTP 413 (request too large) and 422 (content the provider cannot process) reject that one request, not the model: the call returns nothing, the log says `MODEL REQUEST REJECTED`, and the model's state is left as it was.
 - `unreachable`: the model ids whose most recent call got no usable answer (no connection, a timeout, another HTTP error, or still busy after every retry).
 - `models`: per model id, the counts `ok`, `rejected`, `unreachable`, the times `lastOkAt`, `lastRejection`, `lastUnreachable`, and its own `state`.
 
@@ -368,7 +369,7 @@ Four built-in lists were removed; re-enter what you relied on:
 
 ### 6. Health answers that are new
 
-- `/health` can answer `degraded`, for failing embeddings or failing model calls (Step 8). A monitor that expects exactly `ok` needs to know.
+- `/health` can answer `degraded`: for failing embeddings, or for a model that is failing or unreachable (`llm.state`; `untested` until the first model call). A monitor that expects exactly `ok` needs to know. `GET /undertow/health` raises `LLM_DEGRADED` (and `EMBEDDINGS_DEGRADED`) for the same conditions, which makes its `status` `NEEDS_ATTENTION`. Details in Step 8.
 - `GET /undertow/health` (and the `undertow_health_check` tool) judges the pursuit/dismissal ratio over the last 30 days, and only once at least 20 flashes were judged in that window. Until then, and again whenever a window is that thin, `status` is `UNKNOWN` unless an alert makes it `NEEDS_ATTENTION`. This is expected and not a fault.
 
 ### 7. Neo4j address

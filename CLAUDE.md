@@ -68,7 +68,7 @@ A habituated turn is a heartbeat, so no daemon takes a turn there. The Keeper re
 
 ## Domain Scoring
 
-The hook sends `cwd` (working directory). That string, lowercased, is the project key: Undertow does not look at the filesystem or at git. A neuron is in the session's project when its key is the same folder, a folder above it or a folder below it; the upper folder must be at least 3 path segments deep and not a home directory, so a shallow key (`/srv/app`) matches only itself. Untagged and `general` neurons are in every project. Then:
+The hook sends `cwd` (working directory). That string, lowercased, is the project key: Undertow does not look at the filesystem or at git. A neuron is in the session's project when its key is the same folder, a folder above it or a folder below it; the upper folder must be at least 3 path segments deep and not a home directory (`/home/<name>` at the filesystem root, or `users/<name>` at a drive root: `c:/`, `/mnt/c/` under WSL, `/` on macOS), so a shallow key (`/srv/app`) matches only itself. Untagged and `general` neurons are in every project. Then:
 - **Same-project neurons** get 1.5x score boost
 - **Cross-project neurons** get 0.6x penalty
 - **Cross-project dismissals** are neutral — no penalty for being in the wrong domain

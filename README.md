@@ -85,7 +85,7 @@ In the default mode (`haiku`) a flash is free text, so the model is also asked w
 
 **Not shown twice.** A neuron injected into a session is not injected into that session again for `impulse.reflashWindowHours` (default 6; `0` turns this off). A compaction resets it, and an explicit `undertow_query` tool call is always answered in full. In `both` mode a neuron shown only as a raw line is not written as a raw line again within the window but can still become the source of a flash; it is then counted as shown, and judged, a second time.
 
-**Project match.** The session's working directory is its project key. A neuron tagged with the same folder, a folder above it or a folder below it belongs to the project, provided the upper folder is at least three path segments deep (`/srv/work/app`, `c:/work/app`) and is not a home directory (`/home/<name>`, `/Users/<name>`, `<drive>:/Users/<name>`). A shallower key such as `/srv/app` matches only itself. Neurons with no project tag, or tagged `general`, belong to every project.
+**Project match.** The session's working directory is its project key. A neuron tagged with the same folder, a folder above it or a folder below it belongs to the project, provided the upper folder is at least three path segments deep (`/srv/work/app`, `c:/work/app`) and is not a home directory. A home directory is `/home/<name>` at the filesystem root, or `users/<name>` at a drive root: `/Users/<name>` on macOS, `c:/users/<name>`, and `/mnt/c/users/<name>` (the same folder seen from WSL), in any case. It never acts as a project's parent folder. A folder named `home` elsewhere (`d:/home/...`) is an ordinary folder. A shallower key such as `/srv/app` matches only itself. Neurons with no project tag, or tagged `general`, belong to every project.
 
 ### Ingestion (Automatic Memory Creation)
 Undertow watches your conversation through Claude Code hooks. After each tool use, Haiku evaluates whether something worth remembering happened — a decision, an insight, a breakthrough. If so, it creates a "neuron" in the graph and connects it to related neurons. Most events are noise and get skipped. The graph grows selectively.
@@ -324,8 +324,8 @@ The less obvious keys:
 | `impulse.reflashWindowHours` | `6` | A neuron already injected into a session is not injected into that session again for this many hours (a compaction resets it). `0` turns the suppression off. An explicit `undertow_query` tool call is always answered in full. In `haiku` mode a neuron counts as injected only when the model named it as a source of a flash (at most three per flash). |
 | `spider.pruneUnusedNeurons` | `false` | `true` lets Spider archive neurons that were shown repeatedly and never used. See [Pruning](#pruning). |
 | `spider.runLockStaleMinutes` | `360` | One Spider run at a time per namespace: a run asked for while another is going is skipped. A run that has not finished after this many minutes loses its lock and a new one may start. The earlier run cannot be cancelled, so if it was only slow the two then overlap, with duplicate model calls and possibly duplicate edges. Raise it for a very large graph; do not lower it below the length of a full sweep. |
-| `spider.minIntervalSeconds` | `300` | Minimum pause between two Spider runs started by the Stop hook, per namespace. |
-| `janitor.minIntervalSeconds` | `300` | The same pause for Janitor. |
+| `spider.minIntervalSeconds` | `300` | Minimum pause between two Spider runs started by the Stop hook, per namespace. Not in the defaults file; 300 is the code's default. |
+| `janitor.minIntervalSeconds` | `300` | The same pause for Janitor. Not in the defaults file; 300 is the code's default. |
 | `prowler.maxDeepResearchPerSession` | `2` | How many topics Prowler may research with Perplexity in one session. |
 | `keeper.agentRosters` | `[]` | URLs that list the agent sessions running now. A listed session is treated as an agent session: what it writes is held, not live. **With none configured, and no folder or session declared, every session is treated as a person's and writes to the live graph.** |
 | `keeper.agentRosterKinds` | `[]` | Empty: every session a roster lists is an agent. Not empty: a roster entry that has a `kind` counts only when its kind is listed here. |
@@ -334,6 +334,8 @@ The less obvious keys:
 | `reservedNamespaces` (top level) | `[]` | Namespaces no client request may name; such a request is refused. |
 
 The Keeper settings are explained in [docs/KEEPER.md](docs/KEEPER.md). Wonder has no model setting of its own: it uses `UNDERTOW_SUMMARIZE_MODEL`.
+
+Some keys in the defaults file currently have no effect, because no code reads them: `spider.similarityThreshold`, `wonder.maxCandidates`, `wonder.stalenessMinutes`, `prowler.onlyDuringExploration`, `prowler.adjacentTopicsOnly`, `tapestry.syncOnSessionEnd`, `janitor.schedule`, `global.maxDaemonConcurrency` and `global.logDaemonActivity`. (`spider.schedule` is read: Spider runs at the end of a turn only when it is `"session-end"`.)
 
 **Spider and neurons that connect to nothing.** A neuron gets one edge-discovery pass when it is new. If that pass finds it no edge, it gets another after 7 days, and each further pass that still finds none doubles the wait (14, 28, 56, 112 days) up to 180 days. A pass that could not be completed (a failed query, no usable model answer) does not count as "found nothing".
 
@@ -347,7 +349,8 @@ Pruning archives, it does not delete. At the end of a Spider run, up to 10 neuro
 - tier `T3_archive` and `base_score` below `spider.pruneThreshold` (5);
 - shown at least `spider.pruneMinSurfaced` times (5) and judged dismissed at least `spider.pruneMinDismissed` times (3);
 - never pursued (a chase or a `used`/`useful` verdict counts as a pursuit);
-- created more than `spider.pruneMinAge` days ago (30), not refreshed in that time, and not shown to a session in that time;
+- created more than `spider.pruneMinAge` days ago (30), and not refreshed in that time;
+- not shown to a session in the last 24 hours (`last_shown_at`): a showing is judged when its turn ends, and one left unjudged is dropped after 24 hours, so no verdict can come later;
 - no other neuron links to it, and it links to fewer than 3;
 - it is not the current version of a corrected fact.
 
