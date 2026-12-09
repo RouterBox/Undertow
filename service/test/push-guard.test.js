@@ -262,7 +262,13 @@ const SECRET_SHAPES = {
       'mssql+pyodbc' + '://svc:' + 'Xk9pQ2wLm' + '@db.internal/app',
       'https' + '://svc:' + 'Xk9pQ2wLm' + '@git.example.net/org/repo.git',
       'mysql' + '://root:' + 'Admin@123' + '@localhost/x',
-      'postgres' + '://admin:' + 'SuperSecret2024!' + '@prod-db.internal/x'
+      'postgres' + '://admin:' + 'SuperSecret2024!' + '@prod-db.internal/x',
+      'ftp' + '://svc:' + 'Xk9pQ2wLm' + '@files.example.net/in',
+      'sftp' + '://svc:' + 'Xk9pQ2wLm' + '@files.example.net',
+      'smtp' + '://mailer:' + 'Xk9pQ2wLm' + '@smtp.example.net:587',
+      'ldap' + '://cn=admin:' + 'Xk9pQ2wLm' + '@ldap.example.net',
+      'clickhouse' + '://svc:' + 'Xk9pQ2wLm' + '@ch.example.net:9000/db',
+      'FTP' + '://svc:' + 'Xk9pQ2wLm' + '@files.example.net'
     ],
     miss: [
       'https' + '://localhost:3000/@vite/client',
@@ -272,7 +278,12 @@ const SECRET_SHAPES = {
       'https' + '://user:' + 'password' + '@example.com/',
       'https' + '://USERNAME:' + 'TOKEN' + '@git.example.net/x.git',
       'postgresql+psycopg2' + '://user:' + 'password' + '@localhost/app',
-      'mailto:someone@example.com see https' + '://example.com:8443/a'
+      'mailto:someone@example.com see https' + '://example.com:8443/a',
+      'ftp' + '://user:' + '${FTP_PASS}' + '@files.example.net',
+      'smtp' + '://mailer:' + '<password>' + '@smtp.example.net',
+      'sftp' + '://deploy:' + 'deploy' + '@files.example.net',
+      'ldap' + '://ldap.example.net:389/dc=example@x',
+      'ssh' + '://git@git.example.net:22/repo.git'
     ]
   },
   'database URL with a password': {
@@ -1263,9 +1274,113 @@ test('install-hooks.sh chains an earlier hook and refuses to overwrite a kept on
   assert.equal(push.status, 0, push.stderr);
   assert.match(readFileSync(seen, 'utf8'), /^HEAD [0-9a-f]{40} refs\/heads\/work 0{40}\n$/);
 
+  // A kept hook that is not executable is not run, and the guard says so.
+  rmSync(join(r.hooks, 'pre-push.before-guard'));
+  writeFileSync(join(r.hooks, 'pre-push.before-guard'), 'exit 7\n', { mode: 0o644 });
+  const direct = guard(r);
+  assert.equal(direct.status, 0, direct.err);
+  assert.match(direct.err, /earlier pre-push hook .* was ignored because it is not executable/);
+
   // A second foreign hook cannot silently replace the one that was kept.
   writeFileSync(join(r.hooks, 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const again = spawnSync('sh', ['scripts/install-hooks.sh'], { cwd: r.dir, env: env(), encoding: 'utf8' });
   assert.notEqual(again.status, 0);
   assert.match(again.stderr, /already exists/);
+});
+
+test('a guard-allow line that matches an empty line refuses the push and is named', { skip }, () => {
+  const r = repo();
+  commit(r, { 'a.txt': `see ${home('alice', 'x')}\n` });
+  for (const line of ['x*', 'zebra|', '.*', '^']) {
+    writeFileSync(join(r.hooks, 'guard-allow'), `# allowed\n^fine$\n${line}\n`);
+    const out = guard(r);
+    assert.equal(out.status, 1, line);
+    assert.ok(out.err.includes(`the line '${line}' of `) && out.err.includes('matches an empty line'), out.err);
+    assert.ok(!out.err.includes('path under a user folder'), 'it stops before searching');
+  }
+  // A line that needs at least one character keeps working.
+  writeFileSync(join(r.hooks, 'guard-allow'), 'zebra|alice\n');
+  assert.equal(guard(r).status, 0);
+});
+
+test('a tag that names a blob or a tree is read through the same rules', { skip }, () => {
+  const r = repo();
+  const dirty = `notes: ${home('alice', 'x')}\n`;
+  const blob = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: r.dir, env: env(), encoding: 'utf8', input: dirty }).stdout.trim();
+  const cleanBlob = spawnSync('git', ['hash-object', '-w', '--stdin'], { cwd: r.dir, env: env(), encoding: 'utf8', input: 'fine\n' }).stdout.trim();
+  const tree = spawnSync('git', ['mktree'], { cwd: r.dir, env: env(), encoding: 'utf8', input: `100644 blob ${cleanBlob}\tok.txt\n100644 blob ${blob}\tdeep.txt\n` }).stdout.trim();
+  const cleanTree = spawnSync('git', ['mktree'], { cwd: r.dir, env: env(), encoding: 'utf8', input: `100644 blob ${cleanBlob}\tok.txt\n` }).stdout.trim();
+  git(r.dir, ['tag', 'light-blob', blob]);
+  git(r.dir, ['tag', '-a', 'annotated-blob', '-m', 'a blob', blob]);
+  git(r.dir, ['tag', 'light-tree', tree]);
+  git(r.dir, ['tag', '-a', 'annotated-tree', '-m', 'a tree', tree]);
+  for (const name of ['light-blob', 'annotated-blob']) {
+    const out = guard(r, { from: ZERO, to: git(r.dir, ['rev-parse', `refs/tags/${name}`]), ref: `refs/tags/${name}` });
+    assert.equal(out.status, 1, name);
+    assert.ok(out.err.includes(`refs/tags/${name} (pushed blob): path under a user folder`), out.err);
+  }
+  for (const name of ['light-tree', 'annotated-tree']) {
+    const out = guard(r, { from: ZERO, to: git(r.dir, ['rev-parse', `refs/tags/${name}`]), ref: `refs/tags/${name}` });
+    assert.equal(out.status, 1, name);
+    assert.ok(out.err.includes(`refs/tags/${name} deep.txt (pushed tree): path under a user folder`), out.err);
+  }
+  // Clean ones pass; the paths in a tree are matched against the private patterns.
+  git(r.dir, ['tag', 'clean-blob', cleanBlob]);
+  git(r.dir, ['tag', 'clean-tree', cleanTree]);
+  assert.equal(guard(r, { from: ZERO, to: cleanBlob, ref: 'refs/tags/clean-blob' }).status, 0);
+  assert.equal(guard(r, { from: ZERO, to: cleanTree, ref: 'refs/tags/clean-tree' }).status, 0);
+  writeFileSync(join(r.hooks, 'private-patterns'), '^ok\\.txt$\n');
+  const named = guard(r, { from: ZERO, to: cleanTree, ref: 'refs/tags/clean-tree' });
+  assert.equal(named.status, 1);
+  assert.ok(named.err.includes('refs/tags/clean-tree ok.txt (file path): private pattern: ok.txt'), named.err);
+});
+
+test('a branch the remote no longer has: the refusal says to fetch with --prune', { skip }, () => {
+  const r = repo();
+  git(r.dir, ['remote', 'add', 'origin', PUBLIC_URL]);
+  const old = commit(r, { 'old.md': `published: ${winPath('/')}\n` });
+  git(r.dir, ['update-ref', 'refs/remotes/origin/feature', old]);
+  commit(r, { 'new.md': 'clean\n' });
+  const out = guard(r, { from: ZERO, ref: 'refs/heads/feature' });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${old} old.md:1:`), out.err);
+  assert.match(out.err, /if these commits are already on origin, run git fetch --prune origin and push again/);
+
+  // An ordinary refusal does not carry that line.
+  const plain = guard(r, { from: ZERO, ref: 'refs/heads/topic' });
+  assert.ok(!plain.err.includes('fetch --prune'), plain.err);
+});
+
+test('a home key is a whole key: longer names ending in home pass', { skip }, () => {
+  eachWay('app.txt', {
+    passes: [
+      `userHome: "${home('feed')}"`,
+      `welcomeHome = "${home('start')}"`,
+      `const myhome_dir = '${home('overview')}'`
+    ],
+    refused: [
+      `HOME=${home('alice')}`,
+      `"Home": "${home('alice')}"`,
+      `home_dir = '${home('alice')}'`,
+      `export HOME=${users('alice')}`
+    ]
+  }, 'path under a user folder');
+});
+
+test('every address on a trailer line is checked, bracketed or bare', { skip }, () => {
+  const personal = ['someone', 'mail.example.org'].join('@');
+  const r = repo();
+  writeFileSync(join(r.hooks, 'private-emails'), '@mail\\.example\\.org$\n');
+  let from = r.base;
+  for (const trailer of [
+    `Cc: ${personal}`,
+    `Co-authored-by: Other <other@corp.example.com>, Someone <${personal}>`,
+    `Reported-by: other@corp.example.com ${personal}`
+  ]) {
+    const sha = commit(r, { 'a.txt': trailer }, { message: `Fix it\n\n${trailer}` });
+    const out = guard(r, { from });
+    assert.equal(out.status, 1, trailer);
+    assert.ok(out.err.includes(`${sha} (commit message):3 trailer e-mail matches the local private-emails list: ${personal}`), out.err);
+    from = sha;
+  }
 });

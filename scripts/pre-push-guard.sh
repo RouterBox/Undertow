@@ -65,6 +65,8 @@ pass() {
       say "the earlier pre-push hook ($hooks/pre-push.before-guard) failed"
       exit "$status"
     fi
+  elif [ -e "$hooks/pre-push.before-guard" ]; then
+    say "the earlier pre-push hook ($hooks/pre-push.before-guard) was ignored because it is not executable (chmod +x it to run it)"
   fi
   exit 0
 }
@@ -102,25 +104,34 @@ fi
 
 # --- What is pushed ---------------------------------------------------------
 
-# pushes: one line per ref that is created or updated (a deleted ref publishes
-# nothing). refrecords: one line per pushed ref name, <where it is><TAB><name>.
+# pushes: one line per ref that is created or updated and names a commit (a
+# deleted ref publishes nothing). objects: one line "<sha> <remote ref>" per
+# pushed ref that names a blob or a tree instead. refrecords: one line per
+# pushed ref name, <where it is><TAB><name>.
 : > "$tmp/pushes"
+: > "$tmp/objects"
 : > "$tmp/refrecords"
 : > "$tmp/tags.raw"
 while read -r lref lsha rref rsha <&3; do
   [ -n "$lsha" ] || continue
   case $lsha in *[!0]*) ;; *) continue ;; esac
-  printf '%s %s %s %s\n' "$lref" "$lsha" "$rref" "$rsha" >> "$tmp/pushes" || refuse "cannot write to $tmp"
   printf '%s (ref name)%s%s\n' "$rref" "$tab" "$rref" >> "$tmp/refrecords" || refuse "cannot write to $tmp"
   # An annotated tag is an object of its own, with its own message. Follow a
   # tag of a tag down to what it finally names.
   obj=$lsha
-  while [ "$(git cat-file -t "$obj" 2>/dev/null)" = tag ]; do
+  type=$(git cat-file -t "$obj" 2>/dev/null) || refuse "cannot read the pushed object $obj"
+  while [ "$type" = tag ]; do
     printf '%s\n' "$obj" >> "$tmp/tags.raw" || refuse "cannot write to $tmp"
     obj=$(git cat-file tag "$obj" 2>/dev/null | sed -n '1s/^object //p')
+    type=$(git cat-file -t "$obj" 2>/dev/null) || refuse "cannot read the object tag $lref names"
   done
+  case $type in
+    commit) printf '%s %s %s %s\n' "$lref" "$lsha" "$rref" "$rsha" >> "$tmp/pushes" || refuse "cannot write to $tmp" ;;
+    blob|tree) printf '%s %s\n' "$obj" "$rref" >> "$tmp/objects" || refuse "cannot write to $tmp" ;;
+    *) refuse "$rref names a $type object, which the guard cannot read" ;;
+  esac
 done 3< "$tmp/refs"
-[ -s "$tmp/pushes" ] || pass "$@"
+[ -s "$tmp/pushes" ] || [ -s "$tmp/objects" ] || pass "$@"
 
 # --- Which commits are new to the remote -----------------------------------
 
@@ -147,6 +158,7 @@ done 3< "$tmp/refs"
 # refs are trusted as the record of what a remote has; see docs/PUSH_GUARD.md.
 git remote > "$tmp/remotes" || refuse 'git remote failed'
 : > "$tmp/counted"
+untrusted=
 while read -r r <&3; do
   push_urls=$(git remote get-url --push --all "$r" 2>/dev/null) || refuse "cannot read the URL of remote $r"
   same=0
@@ -163,6 +175,7 @@ while read -r r <&3; do
       case $rref in refs/heads/*) ;; *) continue ;; esac
       if git rev-parse -q --verify "refs/remotes/$r/${rref#refs/heads/}" > /dev/null 2>&1; then
         say "$r has no ${rref#refs/heads/}, but this clone has a tracking ref for it: the tracking refs of $r are not trusted for this push (git fetch --prune $r brings them up to date)"
+        untrusted=$r
         same=0
         break
       fi
@@ -256,6 +269,30 @@ while read -r tag <&3; do
   ' "$tmp/meta" >> "$tmp/records" 2>> "$tmp/emails" || refuse "cannot read tag object $tag"
 done 3< "$tmp/tags"
 
+# A ref that names a blob or a tree (a tag can) publishes that content with no
+# commit around it. A blob is searched whole; a tree, every path and blob in
+# it. NUL bytes are dropped, as for binary files below, and all rules apply.
+while read -r obj rref <&3; do
+  if [ "$(git cat-file -t "$obj")" = blob ]; then
+    printf '%s %s\n' "$obj" "$rref (pushed blob)" > "$tmp/blobs" || refuse "cannot write to $tmp"
+  else
+    git -c core.quotePath=false ls-tree -r --full-tree "$obj" > "$tmp/out" 2>/dev/null \
+      || refuse "cannot read the tree $rref names"
+    RREF=$rref awk -v tab="$tab" '
+      {
+        i = index($0, tab); split(substr($0, 1, i - 1), f, " "); p = substr($0, i + 1)
+        print ENVIRON["RREF"] " " p " (file path)" tab p > "/dev/stderr"
+        if (f[2] == "blob") print f[3] " " ENVIRON["RREF"] " " p " (pushed tree)"
+      }
+    ' "$tmp/out" > "$tmp/blobs" 2>> "$tmp/records" || refuse "cannot read the tree $rref names"
+  fi
+  while read -r blob where <&4; do
+    git cat-file blob "$blob" > "$tmp/blob" 2>/dev/null || refuse "cannot read $where"
+    tr -d '\000' < "$tmp/blob" | WHERE=$where awk -v tab="$tab" \
+      '{ print ENVIRON["WHERE"] tab $0 }' >> "$tmp/records" || refuse "cannot read $where"
+  done 4< "$tmp/blobs"
+done 3< "$tmp/objects"
+
 # The commits are read in a few git calls for all of them. In each output a
 # commit starts at a line "<mark> <full hash>"; the mark cannot be guessed, so
 # no file name or message line passes for one. Each reader counts the commits
@@ -266,8 +303,8 @@ count=$(grep -c . "$tmp/commits")
 
 if [ "$count" -gt 0 ]; then
   # Identity and message: author e-mail, committer e-mail, then the message.
-  # An address in a trailer of the message (Signed-off-by: and the like) is
-  # checked like the author's.
+  # Every address on a trailer-shaped line of the message ("Signed-off-by:",
+  # "Cc:" and the like), in angle brackets or bare, is checked like the author's.
   git log --no-walk=unsorted --stdin --no-show-signature --no-color --no-notes --no-patch \
       --encoding=UTF-8 --format="$mark %H%n%ae%n%ce%n%B" < "$tmp/commits" > "$tmp/meta" 2>/dev/null \
     || refuse 'cannot read the pushed commits'
@@ -279,9 +316,12 @@ if [ "$count" -gt 0 ]; then
     n == 2 { print h " committer e-mail" tab $0 > "/dev/stderr"; next }
     {
       print h " (commit message):" (n - 2) tab $0
-      if ($0 ~ /^[A-Za-z][A-Za-z0-9-]*:.*<[^<>@ ]+@[^<>@ ]+>/) {
-        a = $0; sub(/^.*</, "", a); sub(/>.*$/, "", a)
-        print h " (commit message):" (n - 2) " trailer e-mail" tab a > "/dev/stderr"
+      if ($0 ~ /^[A-Za-z][A-Za-z0-9-]*:/) {
+        rest = $0
+        while (match(rest, /[A-Za-z0-9._%+-]+@[A-Za-z0-9._-]+/)) {
+          print h " (commit message):" (n - 2) " trailer e-mail" tab substr(rest, RSTART, RLENGTH) > "/dev/stderr"
+          rest = substr(rest, RSTART + RLENGTH)
+        }
       }
     }
     END { if (seen != expect) exit 3 }
@@ -410,8 +450,18 @@ sed "s/^[^$tab]*$tab//" "$tmp/emails" > "$tmp/emailtext" || refuse 'sed failed'
 # The local allow list: a record that matches a line of guard-allow (extended
 # regular expressions, letter case kept) is exempt from the built-in rules
 # below. It is never exempt from the private patterns and e-mail addresses.
+# A line that matches the empty string (x*, a|) would match every line of
+# text, so it would exempt everything: such a file refuses the push.
 : > "$tmp/allowed"
 if [ -s "$tmp/guard-allow" ]; then
+  while IFS= read -r line <&3; do
+    printf '\n' | grep -q -E -e "$line"
+    case $? in
+      0) refuse "the line '$line' of $hooks/guard-allow matches an empty line, so it would exempt every line; make it match something" ;;
+      1) ;;
+      *) refuse "the line '$line' of $hooks/guard-allow is not a valid extended regular expression" ;;
+    esac
+  done 3< "$tmp/guard-allow"
   grep -a -n -E -f "$tmp/guard-allow" "$tmp/text" > "$tmp/matches"
   [ $? -gt 1 ] && refuse "the search failed (is every line of $hooks/guard-allow a valid extended regular expression?)"
   sed 's/:.*//' "$tmp/matches" > "$tmp/allowed" || refuse 'sed failed'
@@ -504,7 +554,7 @@ under="[A-Za-z0-9_.~*{\$%<$hi-]"
 tree="($sep(nfs|var|export|net)|\\.\\.)?"
 quote="[\"'\`]"
 left="(^|[^A-Za-z0-9_.~-]|-[A-Za-z]|\\\\[nrt]|$quote@)"
-homekey="[Hh][Oo][Mm][Ee](_?[Dd][Ii][Rr])?$quote?[[:space:]]*[:=][[:space:]]*$quote?"
+homekey="(^|[^A-Za-z0-9_.-])[Hh][Oo][Mm][Ee](_?[Dd][Ii][Rr])?$quote?[[:space:]]*[:=][[:space:]]*$quote?"
 cd="(^|[^A-Za-z0-9_])cd[[:space:]]+$quote?"
 user_path="$left($drive$anycase$sep$name|$tree$sep$exact$sep($name$sep$under|$later*[$hi]$later*)|${sep}Users$sep$name( [A-Za-z0-9_.-]+)+$sep)|($homekey|$cd)$sep$exact$sep$name"
 stock_users='you|me|user|username|name|yourname|your-name|your_name|yourusername|your-username|your_username|myuser|myname|example|demo|foo|bar|test|tester|node|runner|runneradmin|ubuntu|debian|vscode|codespace|gitpod|coder|linuxbrew|root|app|appuser|site|admin|administrator|guest|shared|public|default|ec2-user|azureuser|vagrant|docker|containeradministrator|containeruser|nonroot|git|jenkins|circleci|travis|distiller|vsts|deploy|builder|ci|build|airflow|jovyan|pptruser|nobody|www-data|pi'
@@ -571,10 +621,10 @@ scan 'secret shape' \
   -e 'hooks\.slack\.com/services/T[A-Za-z0-9_]+/B[A-Za-z0-9_]+/[A-Za-z0-9_]{16,}'
 
 # A URL with a password in it: <scheme>://<user>:<password>@, the scheme in
-# any letter case. Database schemes, with or without a driver (+psycopg2), and
-# http(s). The password runs to the last "@" before whitespace, "?", "#", a
-# comma or a quote; in an http(s) URL also before the first "/", so that
-# host:port/path@x is not taken for one.
+# any letter case, for any scheme (http, ftp, smtp, ldap, ...). The password
+# runs to the last "@" before whitespace, "?", "#", a comma, a quote or a "/",
+# so that host:port/path@x is not taken for one. In a database URL (with or
+# without a driver, +psycopg2) the password may also hold "/".
 # Excused: a password that is, as a whole, a variable or a bracketed
 # placeholder ($VAR, ${VAR}, $(cmd), <...>, {...}, {{...}}, [...], %s,
 # %(...)s, #{...}); one of the stock words; one without a digit that holds a
@@ -588,7 +638,7 @@ excuse="://[^/:@]*:($variable|$stock_passwords|[^0-9]*$placeholder_words[^0-9]*)
 drop='\|://\([^/:@]*\):\1@$|d'
 scan 'secret shape' -i \
   -e "$db://$db_user:[^[:space:]?#,\"'\`]+@" \
-  -e "(^|[^A-Za-z0-9+.-])https?://$db_user:[^/[:space:]?#,\"'\`]+@"
+  -e "(^|[^A-Za-z0-9+.-])[a-z][a-z0-9+.-]*://$db_user:[^/[:space:]?#,\"'\`]+@"
 excuse=
 drop=
 
@@ -625,6 +675,9 @@ if [ -s "$tmp/hits" ]; then
   cat "$tmp/hits" >&2
   say 'fix the commits (amend or rebase). For a reviewed exception, UNDERTOW_GUARD_ALLOW=<full commit hash>;'
   say 'for a false positive that keeps coming back, the local guard-allow file. See docs/PUSH_GUARD.md.'
+  if [ -n "$untrusted" ]; then
+    say "if these commits are already on $untrusted, run git fetch --prune $untrusted and push again."
+  fi
   exit 1
 fi
 pass "$@"
