@@ -212,7 +212,7 @@ An embedding provider that is not set up at all (no `GEMINI_API_KEY` with the Ge
 
 - `state`: `untested` (no model called yet), `ok`, `failing` or `unreachable`. Only the last two make the status `degraded`.
 - `failing`: the model ids the provider rejects (HTTP 400, 401, 402, 403 or 404: an unknown model id, a refused parameter, a bad key). A model stays here until a call to it works. Calls to it return nothing and no other model is tried, so the fix is in the configuration: the key, or `UNDERTOW_QUERY_MODEL`, `UNDERTOW_INGEST_MODEL`, `UNDERTOW_SUMMARIZE_MODEL`. The service log says `MODEL CALL REJECTED`, and the `degraded` entry says to check the model id and the key.
-- HTTP 413 (request too large) and 422 (content the provider cannot process) reject that one request, not the model: the call returns nothing, the log says `MODEL REQUEST REJECTED`, and the model's state is left as it was.
+- HTTP 413 (request too large) and 422 (content the provider cannot process) reject that one request, not the model: the call returns nothing, the log says `MODEL REQUEST REJECTED`, and the model's state is left as it was. A model whose only calls so far got a 413 or 422 is listed under `models` with `state: null`, while the overall `state` reads `ok`.
 - `unreachable`: the model ids whose most recent call got no usable answer (no connection, a timeout, another HTTP error, or still busy after every retry).
 - `models`: per model id, the counts `ok`, `rejected`, `unreachable`, the times `lastOkAt`, `lastRejection`, `lastUnreachable`, and its own `state`.
 
@@ -294,23 +294,25 @@ Until 8 December 2026 `service/daemon-config.json` was a tracked file, and the s
 **Pull.** Put your old file aside, give git back the version it expects, and pull with a merge:
 
 ```bash
-cp service/daemon-config.json ../daemon-config.before-upgrade.json
+cp -n service/daemon-config.json ../daemon-config.before-upgrade.json
 git checkout -- service/daemon-config.json
 git pull --no-rebase
 ```
 
-`--no-rebase` makes the pull a merge whatever your git settings say, so these three commands also work when you committed edits to the file.
+`-n` copies only if `../daemon-config.before-upgrade.json` does not exist yet: the second command throws your edits away, so if you have to run these commands again, a plain `cp` would overwrite your saved values with git's copy. `--no-rebase` makes the pull a merge whatever your git settings say, so these three commands also work when you committed edits to the file.
 
 **Check.** Whatever happened, run:
 
 ```bash
 git status
 git diff origin/master -- service/daemon-config.default.json
+git merge-base --is-ancestor origin/master HEAD && echo up to date
 ```
 
-All is well when no merge or rebase is in progress and the `git diff` prints nothing. Otherwise find your case:
+All is well when no merge or rebase is in progress, the `git diff` prints nothing, and the last command prints `up to date` (if it prints nothing, the pull did not happen). Otherwise find your case:
 
-- **`git pull` stopped with "Your local changes to the following files would be overwritten", "cannot pull with rebase: You have unstaged changes", or "Need to specify how to reconcile divergent branches".** Nothing was changed. Run the three commands under **Pull**.
+- **`git pull` stopped with "Your local changes to the following files would be overwritten" or "untracked working tree files would be overwritten", naming files other than `service/daemon-config.json`.** Nothing was pulled; your config edits are already saved in `../daemon-config.before-upgrade.json`. Commit those other files, or put them aside with `git stash` (`git stash pop` after the upgrade; move an untracked file out of the way instead), then run only `git pull --no-rebase`.
+- **`git pull` stopped with "Your local changes to the following files would be overwritten" (naming the config file), "cannot pull with rebase: You have unstaged changes", "Need to specify how to reconcile divergent branches", or "Not possible to fast-forward" (`pull.ff=only`).** Nothing was changed. Run the three commands under **Pull**; for "Not possible to fast-forward", run `git pull --no-rebase --no-ff` instead of the third.
 - **The pull went through but the `git diff` prints something, or the pull stopped on a conflict in `service/daemon-config.default.json`.** Git followed the rename and carried your edits (from a commit of yours, or re-applied by an autostash) into the defaults file; with a clean merge, `git status` does not show it. If you have no saved copy from before the pull, save what git made: `cp service/daemon-config.default.json ../daemon-config.as-merged.json` (your values are in it, between conflict markers if there was a conflict). Then put the shipped file back and finish:
 
   ```bash
@@ -379,9 +381,9 @@ The service connects to `bolt://127.0.0.1:7687` by default (it was `bolt://local
 Step 3 and `start.sh` now create the container with its ports published on `127.0.0.1` only. A container created earlier (`-p 7474:7474 -p 7687:7687`) keeps publishing them on every interface: it still works, but the database stays reachable from other machines, and `start.sh` warns about it at every start. To recreate it:
 
 1. Back up the graph ([backupAndRestoreDataGuide.md](backupAndRestoreDataGuide.md)).
-2. Check that the data lives in the `neo4j_data` volume: `docker container inspect neo4j --format '{{range .Mounts}}{{.Name}} {{.Destination}} {{end}}'` must print `neo4j_data /data`. If it prints anything else, stop here: a new container would not see your data.
+2. Check that the data lives in the `neo4j_data` volume: `docker container inspect neo4j --format '{{range .Mounts}}{{.Name}} {{.Destination}} {{end}}'` must include `neo4j_data /data`. Another entry ending in `/logs` (an unnamed volume the image declares), in either order, is normal. If `neo4j_data /data` is not there, stop here: a new container would not see your data.
 3. `docker stop neo4j && docker rm neo4j`
-4. `bash start.sh`. It creates the container again on the same `neo4j_data` volume, from the `neo4j:community` image already on the machine (Docker downloads one only if there is none).
+4. `bash start.sh`. It creates the container again on the same `neo4j_data` volume, from the `neo4j:community` image already on the machine (Docker downloads one only if there is none). On its first start the new container also downloads the APOC and Graph Data Science plugins (`NEO4J_PLUGINS`), so the machine needs network access then.
 
 ### 8. Push guard (contributors)
 

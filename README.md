@@ -237,7 +237,7 @@ export async function createMessage({ model, system, userContent, maxTokens, thi
 }
 ```
 
-`thinking` is `undefined`, `{ type: 'disabled' }` or, for `claude-sonnet-5-5`, `{ type: 'between_tools' }`, and can be ignored by backends without a thinking mode. Throw an error with `status = 429` or `529` to get Undertow's built-in retry and model fallback. Throw an error with `connection = true` when the backend could not be reached at all (no HTTP reply), so a turn summary that failed that way is retried later instead of dropped. Set the `UNDERTOW_*_MODEL` variables to model ids your backend understands.
+`thinking` is `undefined`, `{ type: 'disabled' }` or, for `claude-sonnet-5-5`, `{ type: 'between_tools' }`, and can be ignored by backends without a thinking mode. Throw an error with `status = 429` or `529` to get Undertow's built-in retry and model fallback. Throw an error with `connection = true` when the backend could not be reached at all (no HTTP reply), so a turn summary that failed that way is retried later instead of dropped. Any other error with a `status` ends the call (it returns nothing, and no other model is tried), and the status decides what `/health` reports: `400`, `401`, `402`, `403` or `404` marks the model failing until a call to it works (a wrong model id or key: `llm.failing`, status `degraded`); `413` or `422` rejects only that request and leaves the model's state unchanged; any other status counts the model as unreachable. An error with neither `status` nor `connection` also counts it as unreachable. Set the `UNDERTOW_*_MODEL` variables to model ids your backend understands.
 
 ### Local embeddings
 
