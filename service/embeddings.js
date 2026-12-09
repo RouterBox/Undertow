@@ -152,8 +152,8 @@ export function _setLocalLoader(fn) {
 // isAvailable() only says a provider is configured. Whether its calls actually
 // work is tracked here, because a failing provider is otherwise invisible:
 // getEmbedding() returns null, queries quietly fall back to keyword search and
-// new neurons are stored with no embedding. (A depleted prepaid balance did
-// exactly that for a month on one deployment.)
+// new neurons are stored with no embedding. A provider that stops answering
+// (an expired key, a used-up balance) can stay unnoticed that way for weeks.
 const FAILURE_LOG_EVERY_MS = 10 * 60 * 1000;
 const callHealth = { failures: 0, lastError: null, lastErrorAt: null, lastSuccessAt: null, lastLoggedAt: 0 };
 let reportEmbeddingEvent = (msg) => console.error(msg);

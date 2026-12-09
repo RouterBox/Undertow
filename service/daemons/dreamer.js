@@ -365,11 +365,13 @@ function firstSentence(text) {
 // in the last ECHO_WINDOW_MS. Lexical only, so it works when embeddings do not:
 // the share of distinct content words (lexical.js tokenize, over name + summary
 // + body) the two have in common, out of the smaller set (overlap coefficient).
-// Measured on 73 labelled held insights: the 35 echoes
-// scored 0.375-0.72, the 25 keep/rewrite insights at most 0.188. At 0.5 only
-// 22 of 35 echoes were caught; 0.40 catches 34 with no false skip and leaves a
-// wide gap above the highest new insight. At least ECHO_MIN_SHARED words in
-// common so two short texts cannot match on a handful of words.
+// An echo restates its source with some words changed, so it shares a large
+// part of its words with it but rarely most of them; a genuinely new insight
+// on the same subject shares far fewer. The threshold is set low, near the
+// bottom of the echo range, rather than at a strict majority (0.5), which
+// lets loosely reworded echoes through; new insights stay well below it. At
+// least ECHO_MIN_SHARED words in common so two short texts cannot match on a
+// handful of words.
 const ECHO_WINDOW_MS = 10 * 60 * 1000;
 const ECHO_THRESHOLD = 0.4;
 const ECHO_MIN_SHARED = 5;

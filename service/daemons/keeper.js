@@ -136,8 +136,9 @@ const ingestDropLogged = new Set();
 
 // A prompt that is harness plumbing rather than a human thought — task
 // notifications, system reminders — never deserves the involuntary layer.
-// (In one audit 74% of full pipeline runs were leaked loop ticks whose
-// letter-only task ids slipped past digit-based normalization.)
+// Matched on these fixed markers, not by normalizing the text: a loop that
+// sends the same tick with a changing task id would slip past a normalization
+// that misses its id format, and run the full pipeline on every tick.
 function isSystemPlumbing(text) {
   const t = String(text || '');
   return t.includes('[SYSTEM NOTIFICATION - NOT USER INPUT]') || t.includes('<task-notification>');
