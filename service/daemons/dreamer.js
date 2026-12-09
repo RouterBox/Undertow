@@ -157,9 +157,14 @@ const EXCERPT_START_SHARE = 0.25;
 // always has, but it may not be where the turn began, so at stays at the last
 // line that certainly was a prompt (MID_TURN_LINE says which lines are not)
 // and atExact is false.
-// A local command's line opens with <command-name> and carries no turnOrigin.
-// A slash command that IS a prompt (a custom command or a skill) opens the
-// same way but carries turnOrigin 'human', and is a certain turn start.
+// A local command's line opens with <command-name> and carries no turnOrigin,
+// and the command's output follows it at once as a <local-command-stdout> (or
+// -stderr) line; it is never sent to the model. A slash command that IS a
+// prompt (a custom command or a skill) carries turnOrigin 'human' where the
+// client writes one, and is then a certain turn start. In a transcript without
+// turnOrigin the two lines can look alike, so a <command-name> line without one
+// is decided by the line after it: local command output makes it mid-turn;
+// anything else (the reply, or nothing yet) makes it a certain turn start.
 //
 // Known limits, both on the side of judging too much rather than too little:
 //  - When the last prompt-like line is a task notification, it cannot be told
@@ -171,7 +176,9 @@ const EXCERPT_START_SHARE = 0.25;
 //    10-minute limit; see handleSummarize).
 //  - The excerpt for the judge still starts at the last of these lines, so the
 //    part of a turn before a mid-turn line is not in it.
-const MID_TURN_LINE = /^(?:\[Request interrupted|<local-command-stdout>|<local-command-stderr>|<command-name>)/;
+const MID_TURN_LINE = /^(?:\[Request interrupted|<local-command-stdout>|<local-command-stderr>)/;
+const LOCAL_COMMAND_OUTPUT = /^<local-command-(?:stdout|stderr)>/;
+const COMMAND_LINE = /^<command-name>/;
 
 function parseTurn(raw) {
   let prompt = null;
@@ -179,6 +186,13 @@ function parseTurn(raw) {
   let origin = null;
   let at = null;
   let atExact = false;
+  // A <command-name> line with no turnOrigin, until the next line says whether
+  // it was a local command (see above): its time, or null when it has none.
+  let command;
+  const settle = (localOutput) => {
+    if (command !== undefined && !localOutput) { at = command; atExact = true; }
+    command = undefined;
+  };
   for (const line of String(raw || '').split('\n')) {
     if (!line.trim()) continue;
     let entry;
@@ -194,15 +208,20 @@ function parseTurn(raw) {
       // A user line holding only tool_result blocks is not a prompt.
       const text = stripUndertowInjections(blocks.filter(b => b?.type === 'text').map(b => b.text || '').join('\n')).trim();
       if (text) {
+        settle(LOCAL_COMMAND_OUTPUT.test(text));
         prompt = text; reply = []; origin = hasOrigin ? entry.turnOrigin : null;
-        atExact = hasOrigin ? entry.turnOrigin !== 'task_notification' : !MID_TURN_LINE.test(text);
-        if (atExact) {
-          const ms = Date.parse(entry.timestamp);
-          at = Number.isFinite(ms) ? ms : null;
+        const ms = Date.parse(entry.timestamp);
+        if (!hasOrigin && COMMAND_LINE.test(text)) {
+          command = Number.isFinite(ms) ? ms : null;
+          atExact = false;
+          continue;
         }
+        atExact = hasOrigin ? entry.turnOrigin !== 'task_notification' : !MID_TURN_LINE.test(text);
+        if (atExact) at = Number.isFinite(ms) ? ms : null;
       }
       continue;
     }
+    settle(false);
     for (const b of blocks) {
       if (b?.type === 'text') {
         const text = stripUndertowInjections(b.text || '').trim();
@@ -213,6 +232,7 @@ function parseTurn(raw) {
       }
     }
   }
+  settle(false);
   if (prompt === null && reply.length === 0) return null;
   return { prompt, reply, origin, at, atExact };
 }
