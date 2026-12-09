@@ -311,7 +311,7 @@ git merge-base --is-ancestor origin/master HEAD && echo up to date
 
 All is well when no merge or rebase is in progress, the `git diff` prints nothing, and the last command prints `up to date` (if it prints nothing, the pull did not happen). Otherwise find your case:
 
-- **`git pull` stopped with "Your local changes to the following files would be overwritten" or "untracked working tree files would be overwritten", naming files other than `service/daemon-config.json`.** Nothing was pulled; your config edits are already saved in `../daemon-config.before-upgrade.json`. Commit those other files, or put them aside with `git stash` (`git stash pop` after the upgrade; move an untracked file out of the way instead), then run only `git pull --no-rebase`.
+- **`git pull` stopped with "Your local changes to the following files would be overwritten" or "untracked working tree files would be overwritten", naming files other than `service/daemon-config.json`.** If `service/daemon-config.json` is also among the named files, take the next case first and come back here only if the pull stops again. Nothing was pulled; your config edits are already saved in `../daemon-config.before-upgrade.json`. Commit those other files, or put them aside with `git stash` (`git stash pop` after the upgrade; move an untracked file out of the way instead), then run only `git pull --no-rebase`.
 - **`git pull` stopped with "Your local changes to the following files would be overwritten" (naming the config file), "cannot pull with rebase: You have unstaged changes", "Need to specify how to reconcile divergent branches", or "Not possible to fast-forward" (`pull.ff=only`).** Nothing was changed. Run the three commands under **Pull**; for "Not possible to fast-forward", run `git pull --no-rebase --no-ff` instead of the third.
 - **The pull went through but the `git diff` prints something, or the pull stopped on a conflict in `service/daemon-config.default.json`.** Git followed the rename and carried your edits (from a commit of yours, or re-applied by an autostash) into the defaults file; with a clean merge, `git status` does not show it. If you have no saved copy from before the pull, save what git made: `cp service/daemon-config.default.json ../daemon-config.as-merged.json` (your values are in it, between conflict markers if there was a conflict). Then put the shipped file back and finish:
 
@@ -320,7 +320,7 @@ All is well when no merge or rebase is in progress, the `git diff` prints nothin
   git commit -m "Restore the shipped daemon defaults"
   ```
 
-  If a rebase is in progress (a plain `git pull` with `pull.rebase=true`), run `git rebase --continue` instead of `git commit`; if it answers "No changes", your commit held only the config edits: run `git rebase --skip`. If `git commit` says there is nothing to commit, the edits were never committed and the file is already restored.
+  If a rebase is in progress (a plain `git pull` with `pull.rebase=true`), run `git rebase --continue` instead of `git commit` (it may open your editor for the commit message: save and close it); if it answers "No changes", your commit held only the config edits: run `git rebase --skip`. If `git commit` says there is nothing to commit, the edits were never committed and the file is already restored.
 - **Git said the autostash could not be applied ("Your changes are safe in the stash").** Write your old file out of the stash, put the shipped file back, and drop the stash entry once you have checked the saved copy:
 
   ```bash
