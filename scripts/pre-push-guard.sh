@@ -554,7 +554,7 @@ under="[A-Za-z0-9_.~*{\$%<$hi-]"
 tree="($sep(nfs|var|export|net)|\\.\\.)?"
 quote="[\"'\`]"
 left="(^|[^A-Za-z0-9_.~-]|-[A-Za-z]|\\\\[nrt]|$quote@)"
-homekey="(^|[^A-Za-z0-9_.-])[Hh][Oo][Mm][Ee](_?[Dd][Ii][Rr])?$quote?[[:space:]]*[:=][[:space:]]*$quote?"
+homekey="(^|[^A-Za-z0-9])[Hh][Oo][Mm][Ee](_?[Dd][Ii][Rr])?$quote?[[:space:]]*[:=][[:space:]]*$quote?"
 cd="(^|[^A-Za-z0-9_])cd[[:space:]]+$quote?"
 user_path="$left($drive$anycase$sep$name|$tree$sep$exact$sep($name$sep$under|$later*[$hi]$later*)|${sep}Users$sep$name( [A-Za-z0-9_.-]+)+$sep)|($homekey|$cd)$sep$exact$sep$name"
 stock_users='you|me|user|username|name|yourname|your-name|your_name|yourusername|your-username|your_username|myuser|myname|example|demo|foo|bar|test|tester|node|runner|runneradmin|ubuntu|debian|vscode|codespace|gitpod|coder|linuxbrew|root|app|appuser|site|admin|administrator|guest|shared|public|default|ec2-user|azureuser|vagrant|docker|containeradministrator|containeruser|nonroot|git|jenkins|circleci|travis|distiller|vsts|deploy|builder|ci|build|airflow|jovyan|pptruser|nobody|www-data|pi'

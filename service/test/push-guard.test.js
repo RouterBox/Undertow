@@ -1362,7 +1362,11 @@ test('a home key is a whole key: longer names ending in home pass', { skip }, ()
       `HOME=${home('alice')}`,
       `"Home": "${home('alice')}"`,
       `home_dir = '${home('alice')}'`,
-      `export HOME=${users('alice')}`
+      `export HOME=${users('alice')}`,
+      `USER_HOME=${home('alice')}`,
+      `JAVA_HOME=${home('alice')}`,
+      `-Duser.home=${home('alice')}`,
+      `--home=${home('alice')}`
     ]
   }, 'path under a user folder');
 });

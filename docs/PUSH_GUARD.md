@@ -57,7 +57,7 @@ Refused:
 - behind a drive (`X:`, `/x/` or `/mnt/x/`), with either slash and in any letter case: `X:\Users\<name>` and the same with `home`;
 - without a drive, spelled as macOS and Linux spell them and with something under the folder: `/Users/<name>/<more>` and `/home/<name>/<more>`, where `<more>` may also start with `%`, `<`, `$`, `{`, `~` or `*`. The home tree may sit under `/nfs`, `/var`, `/export` or `/net`, or behind `..` (`../home/<name>/<more>`);
 - a name with a character outside ASCII, even with nothing under it; and a `/Users` name with a space in it, up to the space (`/Users/<first> <last>/`);
-- with nothing under it, when it is the value of a key named exactly `home`, `homedir` or `home_dir` in any letter case (not `userHome` or `welcomeHome`) (`HOME=/home/<name>`, `"homedir": "/Users/<name>"`) or the argument of `cd`;
+- with nothing under it, when it is the value of a key named exactly `home`, `homedir` or `home_dir` in any letter case, alone or after `_`, `.` or `-` (`USER_HOME`, `user.home`, `--home`; not `userHome` or `welcomeHome`) (`HOME=/home/<name>`, `"homedir": "/Users/<name>"`) or the argument of `cd`;
 - the same after a one-letter option (`-I/home/<name>/<more>`), after `@` (`curl -d @/home/<name>/<file>`), and after an escaped newline, return or tab inside a string (`\n/home/<name>/<more>`);
 - the dashed form the Claude Code CLI writes in project directory names (`X--Users-<name>-...`), in any letter case.
 
