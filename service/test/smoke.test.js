@@ -118,6 +118,7 @@ for (const [what, shallow, below] of [
   ['a Windows home directory (three segments)', 'c:\\users\\name', 'c:\\users\\name\\app'],
   ['a Windows home directory, forward slashes and mixed case', 'C:/Users/NAME', 'c:/users/name/work/app'],
   ['a macOS home directory', '/Users/name', '/Users/name/app'],
+  ['a Windows home directory seen from WSL', '/mnt/c/Users/name', '/mnt/c/users/name/app'],
   ['a bare identifier', 'inventory', 'inventory/tools']
 ]) {
   test(`isNeuronInProject: ${what} matches itself, not what is below it`, () => {
@@ -131,4 +132,13 @@ test('isNeuronInProject: an ordinary repository path matches its subfolders', ()
   assert.strictEqual(isNeuronInProject({ project: 'c:\\work\\app\\service\\test' }, 'c:\\work\\app'), true);
   assert.strictEqual(isNeuronInProject({ project: '/home/name/app' }, '/home/name/app/docs'), true);
   assert.strictEqual(isNeuronInProject({ project: 'c:\\users\\name\\app\\src' }, 'c:\\users\\name\\app'), true);
+  assert.strictEqual(isNeuronInProject({ project: '/mnt/c/users/name/app/src' }, '/mnt/c/users/name/app'), true);
+});
+
+test('isNeuronInProject: a project folder named home or users is not a home directory', () => {
+  // Only /home/<name> at the filesystem root and <drive>:/users/<name> (or
+  // /Users/<name>, /mnt/<drive>/users/<name>) are home directories.
+  assert.strictEqual(isNeuronInProject({ project: 'd:/home/name/src' }, 'd:/home/name'), true, 'a folder named home on a drive holds projects');
+  assert.strictEqual(isNeuronInProject({ project: 'd:\\home\\name' }, 'd:\\home\\name\\docs'), true);
+  assert.strictEqual(isNeuronInProject({ project: '/srv/users/app/src' }, '/srv/users/app'), true, '/srv/users/app is a project');
 });

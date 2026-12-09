@@ -90,7 +90,8 @@ test('pruneUnusedNeurons: true archives in one statement and reports the count',
   assert.match(q, /n\.times_surfaced >= \$minSurfaced/);
   assert.match(q, /n\.times_dismissed >= \$minDismissed/);
   assert.match(q, /n\.created_at < datetime\(\) - duration\(\{days: \$minAge\}\)/);
-  assert.match(q, /\(n\.last_shown_at IS NULL OR n\.last_shown_at < datetime\(\) - duration\(\{days: \$minAge\}\)\)/, 'a neuron shown within the minimum age may still be judged: left alone');
+  assert.match(q, /\(n\.last_shown_at IS NULL OR n\.last_shown_at < datetime\(\) - duration\(\{milliseconds: \$unjudgedKeepMs\}\)\)/, 'a neuron shown while its verdict may still come is left alone');
+  assert.equal(p.unjudgedKeepMs, 24 * 3600 * 1000, 'the wait for a verdict is as long as Impulse keeps an unjudged showing, not pruneMinAge');
   assert.match(q, /NOT \(\)-\[:SYNAPSE\]->\(n\)/);
   assert.match(q, /NOT \(n\)-\[:SUPERSEDES\]->\(\)/);
   assert.equal(p.ns, 'test-prune');
@@ -177,8 +178,8 @@ test('only a neuron that meets every criterion is archived, and it is kept', asy
         tier.tier = 'T2_working',
         refreshed.last_surfaced = datetime() - duration({days: 1}),
         uncounted.times_surfaced = null,
-        justShown.last_shown_at = datetime() - duration({minutes: 1}),
-        shownLongAgo.last_shown_at = datetime() - duration({days: 45})
+        justShown.last_shown_at = datetime() - duration({hours: 1}),
+        shownLongAgo.last_shown_at = datetime() - duration({days: 2})
   `, { ns });
 
   configure({ pruneUnusedNeurons: true });
@@ -193,7 +194,7 @@ test('only a neuron that meets every criterion is archived, and it is kept', asy
   assert.equal(pruned.length, 2);
   const archived = [pruned.find(x => x.name.startsWith(`${ns}-prune-me (pruned `))];
   assert.ok(archived[0], 'renamed, so its name is free again');
-  assert.ok(pruned.some(x => x.name.startsWith(`${ns}-prune-me-too (pruned `)), 'shown, but longer ago than the minimum age');
+  assert.ok(pruned.some(x => x.name.startsWith(`${ns}-prune-me-too (pruned `)), 'shown two days ago: no verdict can still come');
   assert.equal(archived[0].superseded, true, 'in the state every recall path leaves out');
   assert.equal(archived[0].flash, 'kept content');
   const live = rows.filter(x => x.superseded === null).map(x => x.name).sort();

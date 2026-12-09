@@ -11,6 +11,7 @@ import { resolveModel } from '../llm.js';
 import { getDaemonConfig } from './loader.js';
 import { livePredicate } from '../namespaces.js';
 import { HELD_NAMESPACE } from '../held.js';
+import { UNJUDGED_KEEP_MS } from './impulse.js';
 
 function chunk(arr, size) {
   const out = [];
@@ -133,10 +134,13 @@ export { recomputeGDS, GDS_NODE_QUERY, GDS_REL_QUERY };
 //     pruneMinDismissed times
 //   - never pursued (a chase or a used/useful verdict counts as a pursuit)
 //   - created, and last refreshed, more than pruneMinAge days ago
-//   - last shown to a session more than pruneMinAge days ago (last_shown_at,
-//     stamped by Impulse with the times_surfaced count; a neuron without the
-//     stamp was last shown before the stamp existed). A showing is judged only
-//     when its turn ends, so one that was just shown may still be pursued.
+//   - not shown to a session in the last 24 hours (last_shown_at, stamped by
+//     Impulse with the times_surfaced count; a neuron without the stamp was
+//     last shown before the stamp existed). A showing is judged only when its
+//     turn ends, so one that was just shown may still be pursued. Impulse
+//     keeps an unjudged showing for UNJUDGED_KEEP_MS (24 hours) and then drops
+//     it, so no verdict can arrive later than that; a longer wait would let a
+//     neuron that keeps being shown escape the prune for good.
 //   - no other neuron links to it, and it links to fewer than 3
 //   - it is not the current version of a corrected fact (no SUPERSEDES edge)
 //
@@ -166,6 +170,7 @@ async function pruneUnused({ runCypher, ns = null, daemonConfig = {}, log = () =
     minAge: daemonConfig.pruneMinAge ?? 30,
     minSurfaced: daemonConfig.pruneMinSurfaced ?? 5,
     minDismissed: daemonConfig.pruneMinDismissed ?? 3,
+    unjudgedKeepMs: UNJUDGED_KEEP_MS,
     suffix: ` (pruned ${stamp})`,
   };
   // One statement, so a neuron pursued between "select" and "archive" cannot
@@ -181,7 +186,7 @@ async function pruneUnused({ runCypher, ns = null, daemonConfig = {}, log = () =
     AND n.times_dismissed >= $minDismissed
     AND n.created_at < datetime() - duration({days: $minAge})
     AND coalesce(n.last_surfaced, n.created_at) < datetime() - duration({days: $minAge})
-    AND (n.last_shown_at IS NULL OR n.last_shown_at < datetime() - duration({days: $minAge}))
+    AND (n.last_shown_at IS NULL OR n.last_shown_at < datetime() - duration({milliseconds: $unjudgedKeepMs}))
     AND NOT ()-[:SYNAPSE]->(n)
     AND NOT (n)-[:SUPERSEDES]->()
     AND size([(n)-[:SYNAPSE]->() | 1]) < 3
@@ -263,7 +268,7 @@ const daemon = {
     const daemonConfig = getDaemonConfig('spider');
     const batchSize = daemonConfig.sweepBatchSize || 25;
     const randomPasses = daemonConfig.sweepRandomPasses ?? 2;
-    const maxEdges = daemonConfig.maxSweepEdges || 800;
+    const maxEdges = daemonConfig.maxSweepEdges || 2000; // the shipped default
     const startTime = Date.now();
     const ns = namespace;
 
