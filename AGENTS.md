@@ -122,7 +122,7 @@ Health check: `curl http://localhost:3030/health` (`status` is `ok`, `degraded` 
 ## Neo4j Access
 
 - **Browser:** http://localhost:7474
-- **Bolt:** bolt://127.0.0.1:7687 (the service's default; the container's port is published on the IPv4 loopback address only)
+- **Bolt:** bolt://127.0.0.1:7687 (the service's default; a container created by the current `start.sh` or INSTALL Step 3 publishes its ports on the IPv4 loopback address only, while an older container keeps the all-interfaces binding it was created with: see "Neo4j address" in INSTALL.md)
 - **Auth:** `$NEO4J_USER` (default `neo4j`) / `$NEO4J_PASS` (the value you set in `service/.env`)
 - **Vector index:** `neuron_embedding`, cosine similarity, 3072 dims with Gemini (384 with the default local model)
 

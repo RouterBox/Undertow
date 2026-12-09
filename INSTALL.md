@@ -282,35 +282,63 @@ The service binds `127.0.0.1` by default, so callers on another machine or in a 
 
 ## Upgrading an install from November 2026 or earlier
 
-These notes are for a clone last updated before the commits of 8 December 2026 (`git log -1 --format=%cs` in the clone shows the date of the code you run). No data migration is needed: new neuron properties are additive, and the service creates the one new constraint (for its per-day pursuit counters) at startup. Back up the graph first anyway ([backupAndRestoreDataGuide.md](backupAndRestoreDataGuide.md)). Then go through these in order.
+These notes are for a clone last updated before the commits of 8 December 2026 (`git log -1 --format=%cs` in the clone shows the date of the code you run). No data migration is needed: new neuron properties are additive, and the service creates the one new constraint (for its per-day pursuit counters) at startup. Back up the graph first anyway ([backupAndRestoreDataGuide.md](backupAndRestoreDataGuide.md)). Then go through these in order, and finish with point 9.
+
+Run every command in these notes from the root of the clone, in Git Bash on Windows or a shell on Linux and macOS. Not in Windows PowerShell 5.1: there `>` writes UTF-16, and the service cannot read a JSON file written that way. The commands name `origin/master`; if your clone follows another branch, use its name.
 
 ### 1. The daemon config file is now local
 
 Until 8 December 2026 `service/daemon-config.json` was a tracked file, and the service rewrote it whenever settings were changed over HTTP. It is now two files: `service/daemon-config.default.json` (tracked, the shipped defaults, never written by the service) and `service/daemon-config.json` (yours, not tracked, optional, only the keys that differ). The update renames the old tracked file to the defaults file. "Daemon settings" in `README.md` describes the layout.
 
-Before you pull, put your old file aside and give git back the version it expects:
+**Pull.** Put your old file aside, give git back the version it expects, and pull with a merge:
 
 ```bash
 cp service/daemon-config.json ../daemon-config.before-upgrade.json
 git checkout -- service/daemon-config.json
-git pull
+git pull --no-rebase
 ```
 
-After the pull there is no `service/daemon-config.json` and the service runs on the shipped defaults. Compare your saved copy with `service/daemon-config.default.json` and write a new `service/daemon-config.json` holding only the keys you had changed, under `"daemons"`. Do not copy the old file back whole: it would pin every setting to its November value, including keys that have since been renamed (points 2 and 5).
+`--no-rebase` makes the pull a merge whatever your git settings say, so these three commands also work when you committed edits to the file.
 
-If you pulled without doing this:
+**Check.** Whatever happened, run:
 
-- **`git pull` stopped with "Your local changes to the following files would be overwritten"**: nothing was changed. Run the three commands above.
-- **The pull reported a conflict in `service/daemon-config.default.json`, or `git status` shows that file as modified**: git followed the rename and carried your edits (committed, or stashed and re-applied by an autostash) into the defaults file. Save what you need from it, then put the shipped file back: `git checkout HEAD -- service/daemon-config.default.json`. If the pull was a merge that is still in progress, finish it with `git commit`.
-- **Git said an autostash could not be applied and your changes are in the stash**: `git stash list` shows it. Write your old file out of it with `git show "stash@{0}:service/daemon-config.json" > ../daemon-config.before-upgrade.json`, restore the defaults file as in the previous point, and drop the entry with `git stash drop` once you have checked the saved copy.
+```bash
+git status
+git diff origin/master -- service/daemon-config.default.json
+```
+
+All is well when no merge or rebase is in progress and the `git diff` prints nothing. Otherwise find your case:
+
+- **`git pull` stopped with "Your local changes to the following files would be overwritten", "cannot pull with rebase: You have unstaged changes", or "Need to specify how to reconcile divergent branches".** Nothing was changed. Run the three commands under **Pull**.
+- **The pull went through but the `git diff` prints something, or the pull stopped on a conflict in `service/daemon-config.default.json`.** Git followed the rename and carried your edits (from a commit of yours, or re-applied by an autostash) into the defaults file; with a clean merge, `git status` does not show it. If you have no saved copy from before the pull, save what git made: `cp service/daemon-config.default.json ../daemon-config.as-merged.json` (your values are in it, between conflict markers if there was a conflict). Then put the shipped file back and finish:
+
+  ```bash
+  git checkout origin/master -- service/daemon-config.default.json
+  git commit -m "Restore the shipped daemon defaults"
+  ```
+
+  If a rebase is in progress (a plain `git pull` with `pull.rebase=true`), run `git rebase --continue` instead of `git commit`; if it answers "No changes", your commit held only the config edits: run `git rebase --skip`. If `git commit` says there is nothing to commit, the edits were never committed and the file is already restored.
+- **Git said the autostash could not be applied ("Your changes are safe in the stash").** Write your old file out of the stash, put the shipped file back, and drop the stash entry once you have checked the saved copy:
+
+  ```bash
+  git show "stash@{0}:service/daemon-config.json" > ../daemon-config.before-upgrade.json
+  git checkout origin/master -- service/daemon-config.default.json
+  git stash drop
+  ```
+
+Run the check again until it is clean.
+
+**Write your local file.** After the pull there is no `service/daemon-config.json`, and the service runs on the shipped defaults. Compare your saved copy with `service/daemon-config.default.json` and write a new `service/daemon-config.json` holding only the keys you changed, under `"daemons"`. Look at `keeper.cwdRules` too, which you may never have changed but relied on (point 5).
+
+Do not copy the old file back whole. Today that would change little: none of its values undoes a newer default (`spider.pruneEnabled` is ignored, point 2; `wonder.model` is no longer read). But each key in the local file overrides the defaults file after every later update too: a full copy pins every daemon's `enabled` switch, every number and the whole `keeper` block to today's values, and hides each default a later update changes.
 
 The service logs `DAEMON DEFAULTS NOT LOADED` or `DAEMON DEFAULTS DAMAGED` at every start for as long as the defaults file is missing or unusable.
 
 ### 2. Pruning is off, under a new key, and archives instead of deleting
 
-- The switch is now `spider.pruneUnusedNeurons`, and it ships `false`. The old key `spider.pruneEnabled` is ignored whatever its value; when it is set the service logs one warning asking you to remove it. A config kept from an old install, where that key was `true`, therefore prunes nothing.
+- The switch is now `spider.pruneUnusedNeurons`, and it ships `false`. The old key `spider.pruneEnabled` is ignored whatever its value. When it is `true` (as it shipped), Spider logs one warning asking you to remove it, at its first run after each start, not when the service starts. A config kept from an old install, where that key was `true`, therefore prunes nothing.
 - A pruned neuron is no longer deleted. It is renamed, marked superseded and keeps its content and edges, and can be listed and restored ("Pruning" in `README.md`, which also lists the criteria).
-- **Do not switch pruning on for a graph that ran older code without reading this.** Pruning reads two counters on each neuron, `times_surfaced` and `times_dismissed`. Code from before 21 November 2026 did not count showings at all. Code from then until 8 December 2026 counted every candidate retrieved for a prompt as shown, and applied a turn's verdict to every candidate, whether or not anything about it reached the session. On such a graph the counters say "shown often and dismissed" about neurons that were never shown. To start the counters again from zero (optional; only needed if you intend to enable pruning):
+- **Do not switch pruning on for a graph that ran older code without reading this.** Pruning reads two counters on each neuron, `times_surfaced` and `times_dismissed`. Code from before 21 November 2026 did not count showings at all (`times_surfaced` stayed 0), but it already applied each verdict on a flash to every neuron retrieved for that flash, whether or not anything about the neuron reached the session, so `times_dismissed` grew for neurons that were never shown. Code from then until 8 December 2026 also counted retrieved candidates as shown that were not (in `haiku` mode, every candidate). On such a graph the counters say "dismissed", and from late November "shown often", about neurons that were never shown. A graph that only ran the older code cannot be pruned yet (no showings), but once the new code has counted a few real showings, the old dismissals make neurons eligible. To start the counters again from zero (optional; only needed if you intend to enable pruning):
 
   ```cypher
   // OPTIONAL. Resets the showing and dismissal counts of every current neuron.
@@ -331,8 +359,9 @@ With no agent roster configured, no folder listed in `keeper.agentCwdPatterns` a
 
 ### 5. Lists that now ship empty
 
-Three built-in lists were removed; re-enter what you relied on:
+Four built-in lists were removed; re-enter what you relied on:
 
+- `keeper.cwdRules` in `service/daemon-config.json`: until 8 December 2026 both the shipped config and Keeper's own code held one rule, a folder-name pattern with tier `drone`, so sessions whose working directory contained that name were drone sessions. Both now ship `[]`. If you relied on that rule, copy it from your saved file into the `keeper` block of the local file (a list is replaced whole, so write every rule you want).
 - `gobble.skipCommandPatterns` in `service/daemon-config.json`: commands Gobble should never ingest. The names of two text-to-speech scripts used to be built in.
 - `prowler.privateTerms` in `service/daemon-config.json`: words Prowler must not research on the web. Its earlier name, `prowler.swarmLexicon`, is still read, and entries under both names apply; use the new name in a new file.
 - `UNDERTOW_INGEST_EXCLUDE` in `service/.env`: projects `node ingest-history.js` must skip.
@@ -344,11 +373,31 @@ Three built-in lists were removed; re-enter what you relied on:
 
 ### 7. Neo4j address
 
-The service connects to `bolt://127.0.0.1:7687` by default (it was `bolt://localhost:7687`), because the container's port is published on the IPv4 loopback address only. If your Neo4j listens somewhere else, set `NEO4J_URI` in `service/.env`.
+The service connects to `bolt://127.0.0.1:7687` by default (it was `bolt://localhost:7687`). If your Neo4j listens somewhere else, set `NEO4J_URI` in `service/.env`.
+
+Step 3 and `start.sh` now create the container with its ports published on `127.0.0.1` only. A container created earlier (`-p 7474:7474 -p 7687:7687`) keeps publishing them on every interface: it still works, but the database stays reachable from other machines, and `start.sh` warns about it at every start. To recreate it:
+
+1. Back up the graph ([backupAndRestoreDataGuide.md](backupAndRestoreDataGuide.md)).
+2. Check that the data lives in the `neo4j_data` volume: `docker container inspect neo4j --format '{{range .Mounts}}{{.Name}} {{.Destination}} {{end}}'` must print `neo4j_data /data`. If it prints anything else, stop here: a new container would not see your data.
+3. `docker stop neo4j && docker rm neo4j`
+4. `bash start.sh`. It creates the container again on the same `neo4j_data` volume, from the `neo4j:community` image already on the machine (Docker downloads one only if there is none).
 
 ### 8. Push guard (contributors)
 
 If you installed the push guard in this clone, run `sh scripts/install-hooks.sh` again after pulling: the hook is a copy of `scripts/pre-push-guard.sh` and does not update itself.
+
+### 9. Restart and check
+
+Restart the service once the local file is written: stop it and run `bash start.sh` again (the script stops a service it finds on port 3030 first). Keeper's settings, `reservedNamespaces` and `vaultwatch` are read only at startup.
+
+Nothing else needs installing. The Claude Code hooks of Step 5 have not changed since September 2026. The service's dependencies last changed on 10 November 2026: `npm install` in `service/` is needed only for a clone older than that.
+
+Then check:
+
+- **Startup log** (the console, and `service/logs/undertow-<UTC date>.log`): no `DAEMON DEFAULTS NOT LOADED` or `DAEMON DEFAULTS DAMAGED` line, and no warning that the local daemon settings are not valid JSON. The `Undertow online` line lists the daemons that are switched on. (The `spider.pruneEnabled` warning, if any, comes later, at Spider's first run.)
+- **`curl -s http://127.0.0.1:3030/undertow/daemon-config`**: the merged settings. `daemons.spider.pruneUnusedNeurons` is `false` unless you chose otherwise, and the keys of your local file show your values, `daemons.keeper.cwdRules` among them.
+- **`curl -s http://127.0.0.1:3030/undertow/keeper`**: `agentRoster` is `"off"` unless you configured a roster, and `config.cwdRules` is the list you expect.
+- **`curl -s http://127.0.0.1:3030/health`**: `status` is `ok`; `embeddings.state` is `ok` within seconds of the start (`unconfigured` if you run without an embedding provider). `llm.state` reads `untested` until a model has been called, so look again after one full turn in a Claude Code session: it should read `ok`, with `llm.failing` empty.
 
 ## Startup Script
 
