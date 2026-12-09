@@ -3,6 +3,7 @@
 
 import { resolveModel } from '../llm.js';
 import neo4j from 'neo4j-driver';
+import { createHash } from 'crypto';
 import { lexicalSearch } from './lexical.js';
 import { nsPredicate, livePredicate, vectorTopK } from '../namespaces.js';
 import { parseCuratedSelection, formatCuratedBlock, MAX_CURATED_PICKS } from './curated.js';
@@ -26,10 +27,19 @@ function mapCwdToProject(cwd) {
 // with either separator and no trailing separator, and one must end where a
 // path segment of the other ends, so /srv/work/app is not inside /srv/work/app2.
 // The folder above must itself be at least PROJECT_MIN_DEPTH segments deep: a
-// drive or share root, /home or a home directory is above many projects, not
-// one of them, so a shallower key matches only itself.
+// drive or share root, a folder directly under one, or /home is above many
+// projects, not one of them, so a shallower key matches only itself.
+// A home directory is above many projects too, at whatever depth it sits:
+// /home/name and /Users/name are two segments and fall under the depth rule,
+// but c:/users/name is three and /mnt/c/users/name (the same folder seen from
+// WSL) four, so home directories are recognised by their shape (HOME_DIR) and
+// never count as the folder above. Only /home/<name> at the filesystem root and
+// users/<name> at a drive root (c:/, /mnt/c/, or / on macOS) are home
+// directories: a folder named home on a drive (d:/home/...) is an ordinary
+// project folder.
 // Untagged and 'general' neurons belong to every project.
 const PROJECT_MIN_DEPTH = 3; // c:/work/app, /home/name/app
+const HOME_DIR = /^(?:\/home|(?:[a-z]:|\/mnt\/[a-z])?\/users)\/[^/]+$/; // on a projectPath(): lower case, '/' separators
 
 function isNeuronInProject(neuron, projectTag) {
   if (!projectTag) return true;
@@ -40,6 +50,7 @@ function isNeuronInProject(neuron, projectTag) {
   const b = projectPath(projectTag);
   if (a === b) return true;
   const [above, below] = a.length < b.length ? [a, b] : [b, a];
+  if (HOME_DIR.test(above)) return false;
   return above.split('/').filter(Boolean).length >= PROJECT_MIN_DEPTH && below.startsWith(above + '/');
 }
 
@@ -101,12 +112,15 @@ Return ONLY JSON, using the candidate numbers from the list:
 Return {"selected": [], "topics_detected": []} when nothing is genuinely worth surfacing.`;
 
 // --- Query cache (deduplicates retries) ---
-const queryCache = new Map(); // key: prompt hash → { result, timestamp }
+const queryCache = new Map(); // key: hash of scope and prompt → { result, timestamp }
 const QUERY_CACHE_TTL_MS = 60_000; // 60 seconds
 
-function getQueryCacheKey(prompt, cwd) {
-  // Simple hash: first 200 chars of prompt + cwd
-  return `${(cwd || '').substring(0, 50)}::${prompt.substring(0, 200)}`;
+// The cache answers a retry of the same request, and nothing else: the key is
+// a hash of the whole scope (session, folder, namespace) and the whole prompt.
+// A cached answer holds another request's flashes, so it must never be given
+// to a different session or namespace, or to a prompt that only starts the same.
+function getQueryCacheKey(prompt, scope) {
+  return createHash('sha256').update(JSON.stringify([scope, prompt])).digest('hex');
 }
 
 function getCachedQuery(prompt, cwd) {
@@ -133,13 +147,21 @@ function setCachedQuery(prompt, cwd, result) {
 // times_surfaced +1 for each neuron actually injected into the agent's context.
 // Matched by name within the namespace, as Dreamer does. Not awaited: the hook
 // response must not wait on a counter. Errors are logged, never thrown.
+//
+// last_shown_at records when. A showing is judged (pursued or dismissed) only
+// at the end of its turn, so between the two the counter says "shown once
+// more" with no verdict yet; Spider's prune reads last_shown_at to leave a
+// neuron alone while that is open. It is a separate property from
+// last_surfaced on purpose: retrieval reads last_surfaced as freshness, and
+// being shown must not make a neuron look used.
 function markSurfaced({ runCypher, names, ns, log }) {
   if (!names.length) return;
   runCypher(`
       UNWIND $names AS name
       MATCH (n:Neuron {name: name})
       WHERE ${nsPredicate('n')}
-      SET n.times_surfaced = coalesce(n.times_surfaced, 0) + 1
+      SET n.times_surfaced = coalesce(n.times_surfaced, 0) + 1,
+          n.last_shown_at = datetime()
     `, { names, ns }).catch(e => log('error', 'warn', e.message));
 }
 
@@ -183,7 +205,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
   // Sticky on the session so later turns without the field stay in-world.
   const ns = req_body.namespace ?? session.namespace ?? null;
   if (ns) session.namespace = ns;
-  const cacheScope = `${cwd || ''}::${ns || ''}`;
+  const cacheScope = [session_id || 'default', cwd || '', ns || ''];
 
   // Check cache first — same prompt within 60s gets the same response (handles retry storms)
   const cached = getCachedQuery(prompt, cacheScope);
@@ -606,7 +628,8 @@ Select the candidates worth surfacing (possibly none). Return JSON.`);
     const responseText = queryResult.response.content[0]?.text || '{}';
     const sel = parseCuratedSelection(responseText, unique.length);
     if (sel.malformed) {
-      log('query', 'warn', 'curated: model response had no usable selected array', { detail: responseText.substring(0, 400) });
+      // Length only: the reply can repeat the prompt or the candidate memories.
+      log('query', 'warn', `curated: model reply (${responseText.length} chars) had no usable selected array`);
     }
     if (sel.topics.length) {
       session.activeTopics = [...new Set([...sel.topics, ...session.activeTopics])].slice(0, 10);
@@ -692,7 +715,8 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
     parsed = { flashes: [], topics_detected: [] };
   }
   if (!Array.isArray(parsed.flashes)) {
-    log('query', 'warn', 'model response had no flashes array', { detail: responseText.substring(0, 400) });
+    // Length only: the reply can repeat the prompt or the candidate memories.
+    log('query', 'warn', `model reply (${responseText.length} chars) had no flashes array`);
     parsed.flashes = [];
   }
 
@@ -809,4 +833,4 @@ Evaluate these candidates. Which are worth surfacing? Craft flash summaries for 
   return { responseJson: {}, session };
 }
 
-export { QUERY_SYSTEM_PROMPT, QUERY_SYSTEM_PROMPT_CURATED, handleQuery, mapCwdToProject, isNeuronInProject };
+export { QUERY_SYSTEM_PROMPT, QUERY_SYSTEM_PROMPT_CURATED, handleQuery, mapCwdToProject, isNeuronInProject, UNJUDGED_KEEP_MS };

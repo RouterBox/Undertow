@@ -52,7 +52,8 @@ test('raw: one statement per push, counting only the neurons written into the bl
   assert.equal(p.ns, null);
   assert.match(q, /UNWIND \$names AS name/);
   assert.match(q, /\$ns IS NULL AND n\.namespace IS NULL/, 'namespace predicate applied');
-  assert.doesNotMatch(q, /last_surfaced/);
+  assert.doesNotMatch(q, /last_surfaced/, 'being shown is not being used: the freshness retrieval reads is left alone');
+  assert.match(q, /n\.last_shown_at = datetime\(\)/, 'when it was shown is stamped with the count, so the prune can wait for the verdict');
   const block = out.responseJson.hookSpecificOutput.additionalContext;
   for (const n of p.names) assert.ok(block.includes(`${n}:`), `${n} is in the injected block`);
   assert.ok(!block.includes('N9:') && !block.includes('N10:'), 'uncounted neurons were not injected');
@@ -342,6 +343,22 @@ for (const [what, text] of [
     assert.ok(line, 'logged');
     assert.equal(line[2], `model reply (${text.length} chars) was not readable JSON: no flashes this turn`);
     assert.equal(line[3], undefined);
+  });
+}
+
+for (const [flashMode, text, re] of [
+  ['haiku', '{"topics_detected": [], "note": "the user asked about the kettle thermostat"}', /^model reply \((\d+) chars\) had no flashes array$/],
+  ['both', '{"flashes": "A and B both apply"}', /^model reply \((\d+) chars\) had no flashes array$/],
+  ['curated', '{"selected": "the kettle thermostat one"}', /^curated: model reply \((\d+) chars\) had no usable selected array$/]
+]) {
+  test(`${flashMode}: a reply of the wrong shape is logged by length only, with none of its text`, async () => {
+    const h = harness({ candidates: ['A', 'B'], flashMode, haikuText: text });
+    await handleQuery(h.deps);
+    const line = h.logs.find(l => l[1] === 'warn' && re.test(l[2]));
+    assert.ok(line, 'logged');
+    assert.equal(Number(line[2].match(re)[1]), text.length);
+    assert.equal(line[3], undefined, 'no detail: the reply can repeat the prompt or the memories');
+    assert.ok(!h.logs.some(l => JSON.stringify(l).includes('kettle thermostat') && l[1] === 'warn'), 'no reply text in any warning');
   });
 }
 

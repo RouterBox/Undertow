@@ -29,9 +29,10 @@
 // error with `status = 429` (rate limited) or `status = 529` (overloaded).
 // Any other error that carries an HTTP `status` ends the call: it returns
 // null, no other model is tried, and the error is logged and recorded (see
-// getLLMStatus). 400, 401, 403, 404 and 422 are read as a rejection of the
-// request (unknown model id, a parameter the backend refuses, a bad key);
-// other statuses as trouble on the backend's side.
+// getLLMStatus). 400, 401, 402, 403 and 404 are read as a problem with the
+// model or the key (unknown model id, a parameter the backend refuses, a bad
+// key); 413 and 422 as a rejection of that one request; other statuses as
+// trouble on the backend's side.
 // To have a failed turn summary retried later, throw an error with
 // `connection = true` when the backend could not be reached (no HTTP reply:
 // refused, reset, DNS, timeout); see isConnectionError.
@@ -169,8 +170,8 @@ export function isConnectionError(e) {
 
 // --- Model call status ---
 //
-// A request the provider REJECTS (HTTP 400, 401, 402, 403, 404, 413 or 422:
-// unknown model id, a parameter the backend refuses, a bad key) fails the same way on
+// A request the provider REJECTS (HTTP 400, 401, 402, 403 or 404: unknown
+// model id, a parameter the backend refuses, a bad key) fails the same way on
 // every call, and the callers only see null. So it is made loud here: one
 // error line per model, repeated at most every REJECTION_LOG_MS with the
 // number of failures in between (whatever their status), and a per-model record a health
@@ -180,8 +181,13 @@ export function isConnectionError(e) {
 // connection failure, a timeout and a model still busy (429/529) after every
 // retry. Nothing of the request is logged, and anything in the provider's
 // message that looks like a key or a token is removed.
+// HTTP 413 (too large) and 422 (content the provider cannot process) are
+// different: they reject this one request, not the model or the key, and the
+// next call may well work. They get a line of their own under the same limit
+// and leave the model's state as it was: not failing, not unreachable.
 const REJECTION_LOG_MS = 10 * 60_000;
-const REJECTED_STATUSES = new Set([400, 401, 402, 403, 404, 413, 422]);
+const REJECTED_STATUSES = new Set([400, 401, 402, 403, 404]);
+const REQUEST_REJECTED_STATUSES = new Set([413, 422]);
 const modelStatus = new Map(); // model id -> see modelEntry
 
 function modelEntry(model) {
@@ -205,6 +211,12 @@ export function safeDetail(text) {
     // tokens known by their prefix, however short
     .replace(/\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA)[A-Za-z0-9_-]{4,}/g, '[redacted]')
     .replace(/\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{12,}/g, '[redacted]')
+    // Standard base64 has '/' and '+' in it and may end in '='. The rule below
+    // stops at those, so it kept the tail of such a token, or all of it when no
+    // stretch between them was 32 long. A long run that has them is removed
+    // whole when it mixes upper case, lower case and digits, as base64 does; a
+    // lower-case URL path of the same length is not that and is kept.
+    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, (t) => (/[+/]/.test(t) && /[A-Z]/.test(t) && /[a-z]/.test(t) && /\d/.test(t) ? '[redacted]' : t))
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[redacted]')
     .slice(0, 200);
 }
@@ -234,16 +246,17 @@ function noteHttpError(model, e, status, message, log, now) {
   const t = now();
   const type = e?.error?.error?.type || e?.type || e?.name || 'error';
   const rejected = REJECTED_STATUSES.has(status);
+  const requestRejected = REQUEST_REJECTED_STATUSES.has(status);
   if (rejected) {
     m.rejected++;
     m.lastRejection = { status, type, at: new Date(t).toISOString() };
     m.last = 'rejected';
     m.needsFix = true; // until a call to this model works
-  } else {
+  } else if (!requestRejected) {
     noteUnreachable(model, 'http', now, { status, type });
   }
   // One line per kind of line per window: statuses that alternate do not get one each.
-  const kind = rejected ? 'rejected' : 'failed';
+  const kind = rejected ? 'rejected' : (requestRejected ? 'request' : 'failed');
   const logged = m.logged[kind] || (m.logged[kind] = { at: -Infinity, unlogged: 0 });
   if (t - logged.at < REJECTION_LOG_MS) { logged.unlogged++; return; }
   const earlier = logged.unlogged ? ` (${logged.unlogged} more since the last such line)` : '';
@@ -251,7 +264,9 @@ function noteHttpError(model, e, status, message, log, now) {
   logged.unlogged = 0;
   const line = rejected
     ? `MODEL CALL REJECTED: HTTP ${status} (${type}) for model "${model}"${earlier}. Every call with this model returns nothing until this is fixed, and no other model is tried. Check that the provider serves this model id and accepts its request parameters; the model ids are set by UNDERTOW_QUERY_MODEL, UNDERTOW_INGEST_MODEL and UNDERTOW_SUMMARIZE_MODEL`
-    : `MODEL CALL FAILED: HTTP ${status} (${type}) for model "${model}"${earlier}. The provider reported an error of its own; this call returned nothing`;
+    : requestRejected
+      ? `MODEL REQUEST REJECTED: HTTP ${status} (${type}) for model "${model}"${earlier}. The provider refused this request (too large, or content it cannot process); this call returned nothing, other calls are not affected`
+      : `MODEL CALL FAILED: HTTP ${status} (${type}) for model "${model}"${earlier}. The provider reported an error of its own; this call returned nothing`;
   log('api', 'error', line, { detail: safeDetail(message) });
 }
 
@@ -264,10 +279,11 @@ function noteHttpError(model, e, status, message, log, now) {
  *                       lastUnreachable: { reason, status?, type?, at } | null,
  *                       failing, state } } }
  * A model is failing from the moment the provider rejects a call to it (HTTP
- * 400, 401, 402, 403, 404, 413 or 422: it needs fixing) until a call to it
+ * 400, 401, 402, 403 or 404: it needs fixing) until a call to it
  * works; an outage in between does not hide that. Otherwise it is unreachable
  * when its most recent call got no usable answer: no connection, a timeout,
- * another HTTP error, or still busy (429/529) after every retry.
+ * another HTTP error, or still busy (429/529) after every retry. A 413 or 422
+ * rejects one request only and changes neither.
  * Overall: 'failing' if any model is, else 'unreachable' if any model is.
  * For a health endpoint.
  */
@@ -283,6 +299,18 @@ export function getLLMStatus() {
   }
   const state = failing.length ? 'failing' : (unreachable.length ? 'unreachable' : (modelStatus.size ? 'ok' : 'untested'));
   return { state, failing, unreachable, models };
+}
+
+/**
+ * What a health endpoint should say about a getLLMStatus() result: one line
+ * when a model is failing or unreachable, null when every model called so far
+ * works ('ok') or none has been called yet ('untested').
+ */
+export function llmTrouble(status = getLLMStatus()) {
+  const parts = [];
+  if (status?.failing?.length) parts.push(`the provider rejects calls to ${status.failing.join(', ')} (check the model id and the key)`);
+  if (status?.unreachable?.length) parts.push(`no usable answer from the provider for ${status.unreachable.join(', ')}`);
+  return parts.length ? parts.join('; ') : null;
 }
 
 /** Test hook: forget the model call status. */

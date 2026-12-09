@@ -21,7 +21,7 @@ import { getEmbedding, getProviderInfo } from './embeddings.js';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, '.env') });
 
-const NEO4J_URI = process.env.NEO4J_URI || 'bolt://localhost:7687';
+const NEO4J_URI = process.env.NEO4J_URI || 'bolt://127.0.0.1:7687';
 const NEO4J_PASS = process.env.NEO4J_PASS;
 if (!NEO4J_PASS) { console.error('NEO4J_PASS not set'); process.exit(1); }
 const driver = neo4j.driver(NEO4J_URI, neo4j.auth.basic(process.env.NEO4J_USER || 'neo4j', NEO4J_PASS));

@@ -90,6 +90,8 @@ test('pruneUnusedNeurons: true archives in one statement and reports the count',
   assert.match(q, /n\.times_surfaced >= \$minSurfaced/);
   assert.match(q, /n\.times_dismissed >= \$minDismissed/);
   assert.match(q, /n\.created_at < datetime\(\) - duration\(\{days: \$minAge\}\)/);
+  assert.match(q, /\(n\.last_shown_at IS NULL OR n\.last_shown_at < datetime\(\) - duration\(\{milliseconds: \$unjudgedKeepMs\}\)\)/, 'a neuron shown while its verdict may still come is left alone');
+  assert.equal(p.unjudgedKeepMs, 24 * 3600 * 1000, 'the wait for a verdict is as long as Impulse keeps an unjudged showing, not pruneMinAge');
   assert.match(q, /NOT \(\)-\[:SYNAPSE\]->\(n\)/);
   assert.match(q, /NOT \(n\)-\[:SUPERSEDES\]->\(\)/);
   assert.equal(p.ns, 'test-prune');
@@ -160,6 +162,8 @@ test('only a neuron that meets every criterion is archived, and it is kept', asy
     CREATE (tier:Neuron {name: $ns + '-keep-tier', ${qualifies}})
     CREATE (refreshed:Neuron {name: $ns + '-keep-refreshed', ${qualifies}})
     CREATE (uncounted:Neuron {name: $ns + '-keep-uncounted', ${qualifies}})
+    CREATE (justShown:Neuron {name: $ns + '-keep-just-shown', ${qualifies}})
+    CREATE (shownLongAgo:Neuron {name: $ns + '-prune-me-too', flash_summary: 'kept content', ${qualifies}})
     CREATE (linkedTo:Neuron {name: $ns + '-keep-linked-to', ${qualifies}})
     CREATE (current:Neuron {name: $ns + '-keep-current-version', ${qualifies}})
     CREATE (other:Neuron {name: $ns + '-keep-other', namespace: $ns, tier: 'T2_working', base_score: 50, created_at: datetime()})
@@ -173,23 +177,27 @@ test('only a neuron that meets every criterion is archived, and it is kept', asy
         score.base_score = 40,
         tier.tier = 'T2_working',
         refreshed.last_surfaced = datetime() - duration({days: 1}),
-        uncounted.times_surfaced = null
+        uncounted.times_surfaced = null,
+        justShown.last_shown_at = datetime() - duration({hours: 1}),
+        shownLongAgo.last_shown_at = datetime() - duration({days: 2})
   `, { ns });
 
   configure({ pruneUnusedNeurons: true });
   const logs = [];
   const r = await spider.run({ runCypher, callAnthropic: async () => null, config: {}, log: (s, l, m) => logs.push(m), namespace: ns });
-  assert.equal(r.pruned, 1, logs.join('\n'));
+  assert.equal(r.pruned, 2, logs.join('\n'));
 
   const rows = await runCypher(
     'MATCH (n:Neuron {namespace: $ns}) RETURN n.name AS name, n.superseded AS superseded, n.pruned_at AS prunedAt, n.flash_summary AS flash', { ns });
-  assert.equal(rows.length, 13, 'nothing was deleted');
-  const archived = rows.filter(x => x.prunedAt !== null);
-  assert.equal(archived.length, 1);
-  assert.ok(archived[0].name.startsWith(`${ns}-prune-me (pruned `), 'renamed, so its name is free again');
+  assert.equal(rows.length, 15, 'nothing was deleted');
+  const pruned = rows.filter(x => x.prunedAt !== null);
+  assert.equal(pruned.length, 2);
+  const archived = [pruned.find(x => x.name.startsWith(`${ns}-prune-me (pruned `))];
+  assert.ok(archived[0], 'renamed, so its name is free again');
+  assert.ok(pruned.some(x => x.name.startsWith(`${ns}-prune-me-too (pruned `)), 'shown two days ago: no verdict can still come');
   assert.equal(archived[0].superseded, true, 'in the state every recall path leaves out');
   assert.equal(archived[0].flash, 'kept content');
   const live = rows.filter(x => x.superseded === null).map(x => x.name).sort();
-  assert.equal(live.length, 11);
+  assert.equal(live.length, 12);
   assert.ok(live.every(n => n.includes('-keep-')));
 });

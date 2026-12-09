@@ -156,12 +156,12 @@ test('callLLM: a request the provider rejects is loud, rate-limited, recorded, a
   resetLLMStatus();
 });
 
-test('callLLM: only 400, 401, 402, 403, 404, 413 and 422 are called a rejection to fix; other HTTP errors get a shorter line and count as unreachable', async () => {
+test('callLLM: only 400, 401, 402, 403 and 404 are called a rejection to fix; other HTTP errors get a shorter line and count as unreachable', async () => {
   const { getLLMStatus, resetLLMStatus } = await import('../llm.js');
   const throwing = (status) => ({ async createMessage() { throw Object.assign(new Error(`upstream said ${status}`), { status }); } });
   let t = Date.parse('2030-01-01T00:00:00Z');
   const now = () => t;
-  for (const status of [400, 401, 402, 403, 404, 413, 422, '404']) {
+  for (const status of [400, 401, 402, 403, 404, '404']) {
     resetLLMStatus();
     const logs = [];
     await callLLM('m-1', 's', 'u', 10, { provider: throwing(status), log: (e, level, message) => logs.push(message), now });
@@ -187,6 +187,30 @@ test('callLLM: only 400, 401, 402, 403, 404, 413 and 422 are called a rejection 
     t += 10 * 60_000;
     await callLLM('m-1', 's', 'u', 10, { provider: throwing(status), log, now });
     assert.match(logs[1].message, /\(3 more since the last such line\)/);
+  }
+  resetLLMStatus();
+});
+
+test('callLLM: a 413 or 422 rejects that one request: its own line, and the model is not marked failing or unreachable', async () => {
+  const { getLLMStatus, resetLLMStatus } = await import('../llm.js');
+  const throwing = (status) => ({ async createMessage() { throw Object.assign(new Error(`upstream said ${status}`), { status }); } });
+  const good = { async createMessage() { return { content: [{ type: 'text', text: 'ok' }] }; } };
+  let t = Date.parse('2030-01-01T00:00:00Z');
+  const now = () => t;
+  for (const status of [413, 422, '422']) {
+    resetLLMStatus();
+    const logs = [];
+    const log = (e, level, message) => logs.push({ level, message });
+    await callLLM('m-1', 's', 'u', 10, { provider: good, log, now });
+    for (let i = 0; i < 3; i++) { t += 1000; assert.equal(await callLLM('m-1', 's', 'u', 10, { provider: throwing(status), log, now }), null); }
+    assert.equal(logs.length, 1, `${status}: one line per window`);
+    assert.match(logs[0].message, new RegExp(`MODEL REQUEST REJECTED: HTTP ${status} `));
+    assert.doesNotMatch(logs[0].message, /until this is fixed|model id|the key|UNDERTOW_/, `${status}: no advice to change the model or the key`);
+    const st = getLLMStatus();
+    assert.deepEqual([st.state, st.failing, st.unreachable], ['ok', [], []], String(status));
+    assert.equal(st.models['m-1'].failing, false);
+    assert.equal(st.models['m-1'].rejected, 0);
+    assert.equal(st.models['m-1'].unreachable, 0);
   }
   resetLLMStatus();
 });
@@ -379,4 +403,20 @@ test('safeDetail: query values, credentials in a URL, two-part JWTs and short pr
   }
   assert.equal(safeDetail('see https://docs.example/errors?page=2 at 10:30:15'), 'see https://docs.example/errors?page=2 at 10:30:15');
   assert.equal(safeDetail(null), '');
+});
+
+test('safeDetail: a base64 value with / or + in it is removed whole, tail and padding included', async () => {
+  const { safeDetail } = await import('../llm.js');
+  // Made-up values. In the first no stretch between the separators is 32 long;
+  // the second has a long stretch first and a short tail after a '/'.
+  const broken = ['aB3', 'dE5', 'gH7', 'jK9', 'mN1', 'pQ3', 'sT5', 'vW7', 'yZ9', 'bC1', 'eF3'].join('/').replace(/\/(?=dE5|jK9|pQ3|vW7|bC1)/g, '+') + '==';
+  const tailed = 'Qw7' + 'xY2zAb4'.repeat(5) + '/Rt6+Lm9Zk0=';
+  for (const secret of [broken, tailed]) {
+    const out = safeDetail(`signature ${secret} did not verify`);
+    assert.equal(out, 'signature [redacted] did not verify');
+  }
+  assert.equal(safeDetail(`sig:${tailed}`).includes('Lm9Zk0'), false, 'no tail left behind');
+  // Not base64: a long lower-case URL path, and a short request id, are kept.
+  assert.equal(safeDetail('POST /v1/organizations/workspaces/models/list returned 404'), 'POST /v1/organizations/workspaces/models/list returned 404');
+  assert.equal(safeDetail('request req_011CSHoEeqs5C35K2UUqR7Fy'), 'request req_011CSHoEeqs5C35K2UUqR7Fy');
 });

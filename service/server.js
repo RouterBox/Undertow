@@ -6,7 +6,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, '.env') });
 import express from 'express';
 import neo4j from 'neo4j-driver';
-import { callLLM, resolveModel, getProvider, usesAnthropicProvider } from './llm.js';
+import { callLLM, resolveModel, getProvider, usesAnthropicProvider, getLLMStatus, llmTrouble } from './llm.js';
 import { mountMcp, createHttpDispatch } from './mcp.js';
 import { apiTokenGuard } from './auth.js';
 import { readFile, appendFile, mkdir } from 'fs/promises';
@@ -75,7 +75,9 @@ const MCP_ALLOW_MUTATIONS = /^(1|true|yes|on)$/i.test(process.env.UNDERTOW_MCP_A
 // UNDERTOW_LOG_DIR overrides the log directory (the test run points it at a temp dir).
 const LOG_DIR = process.env.UNDERTOW_LOG_DIR || join(__dirname, 'logs');
 const LOG_FILE = join(LOG_DIR, `undertow-${new Date().toISOString().split('T')[0]}.log`);
-const NEO4J_URI = process.env.NEO4J_URI || 'bolt://localhost:7687';
+// The IPv4 loopback address, not "localhost": the container's port is published
+// on 127.0.0.1 only, and "localhost" can resolve to ::1 first.
+const NEO4J_URI = process.env.NEO4J_URI || 'bolt://127.0.0.1:7687';
 const NEO4J_USER = process.env.NEO4J_USER || 'neo4j';
 const NEO4J_PASS = process.env.NEO4J_PASS;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
@@ -207,10 +209,14 @@ app.get('/health', async (req, res) => {
   try {
     await runCypher('RETURN 1');
     // "ok" means everything this endpoint knows about works. Failing embeddings
-    // make it "degraded", with the reason, instead of hiding behind "ok".
+    // or model calls make it "degraded", with the reason, instead of hiding
+    // behind "ok". Model calls not yet made ("untested") are not a failure.
     const embeddings = getEmbeddingStatus();
+    const llm = getLLMStatus();
     const degraded = embeddings.state === 'degraded' ? [`embeddings: ${embeddings.reason}`] : [];
-    res.json({ status: degraded.length ? 'degraded' : 'ok', ...(degraded.length ? { degraded } : {}), neo4j: 'connected', enabled: undertowEnabled, uptime: process.uptime(), embeddings });
+    const modelTrouble = llmTrouble(llm);
+    if (modelTrouble) degraded.push(`llm: ${modelTrouble}`);
+    res.json({ status: degraded.length ? 'degraded' : 'ok', ...(degraded.length ? { degraded } : {}), neo4j: 'connected', enabled: undertowEnabled, uptime: process.uptime(), embeddings, llm });
   } catch (e) {
     res.status(503).json({ status: 'error', neo4j: 'disconnected', error: e.message });
   }
@@ -1268,6 +1274,8 @@ app.get('/undertow/health', async (req, res) => {
     const alerts = [];
     const embeddingStatus = getEmbeddingStatus();
     if (embeddingStatus.state === 'degraded') alerts.push('EMBEDDINGS_DEGRADED: ' + embeddingStatus.reason + ' (' + embeddingStatus.failedCalls + ' failed call(s)); vector search is falling back to keywords; details are in the service log');
+    const modelTrouble = llmTrouble();
+    if (modelTrouble) alerts.push('LLM_DEGRADED: ' + modelTrouble + '; calls to these models return nothing; details are in the service log and under "llm" in GET /health');
     if (diversity.status === 'FILTER_BUBBLE') alerts.push('FILTER_BUBBLE: top 10% of neurons account for >' + Math.round(diversity.concentration * 100) + '% of retrievals');
     const window = pursuitWindow(pursuitDays);
     if (window.status === 'GRAPH_DYING') alerts.push('GRAPH_DYING: pursuit/dismissal ratio over the last ' + window.days + ' days is ' + window.ratio.toFixed(2) + ' (healthy > 1.0)');

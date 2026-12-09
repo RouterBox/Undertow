@@ -537,8 +537,13 @@ const keeper = {
    * A roster setting that holds no usable URL is handled like a roster that
    * never answers, except that a strict caller gets 'invalid' (retrying does
    * not help: the setting has to be fixed).
+   *
+   * onUnanswered, when given, is called (with no arguments) each time this
+   * call answers 'not-listed' only because no roster answered: the one case
+   * where 'not-listed' is an assumption, not a roster's answer. Dreamer uses
+   * it to mark what such a turn writes.
    */
-  async askRoster(sessionId, fetchImpl, { strict = false } = {}) {
+  async askRoster(sessionId, fetchImpl, { strict = false, onUnanswered } = {}) {
     if (!config.enabled) return 'none';
     if (ledger.get(sessionId)?.agentFlag) return 'flagged';
     if (!rosterConfigInvalid) {
@@ -551,7 +556,10 @@ const keeper = {
     if (strict && rosterConfigInvalid) return 'invalid';
     const live = !strict && config.agentRosterUnreachable !== 'hold';
     const t = now();
-    if (live) noteRosterUnanswered(sessionId, t);
+    if (live) {
+      noteRosterUnanswered(sessionId, t);
+      if (typeof onUnanswered === 'function') onUnanswered();
+    }
     if (t - rosterDownLoggedAt >= 60_000) {
       rosterDownLoggedAt = t;
       logFn('keeper', 'warn', `${rosterConfigInvalid ? 'config keeper.agentRosters holds no usable URL' : 'an agent roster did not answer'}: a session ${rosterConfigInvalid ? 'not yet known as an agent' : 'it has never listed'} is treated as ${config.agentRosterUnreachable === 'hold' ? 'unknown (its turns are held, its ingests dropped)' : "a person's (it writes as usual)"} until ${rosterConfigInvalid ? 'the setting is fixed' : 'the roster answers'} (keeper.agentRosterUnreachable); repeats are counted in GET /undertow/keeper, not logged`);

@@ -151,12 +151,34 @@ const EXCERPT_START_SHARE = 0.25;
 // turn since the last typed prompt in the current one.
 //
 // When the turn began (at) is a narrower question, because some user lines land
-// in the middle of a turn: a task notification, the output of a local command,
+// in the middle of a turn: a task notification, a local command (/mcp, /model
+// and the like, which run in the client and start no turn) and its output,
 // the mark left by an interrupt. Each resets the prompt and reply here as it
 // always has, but it may not be where the turn began, so at stays at the last
 // line that certainly was a prompt (MID_TURN_LINE says which lines are not)
 // and atExact is false.
+// A local command's line opens with <command-name> and carries no turnOrigin,
+// and the command's output follows it at once as a <local-command-stdout> (or
+// -stderr) line; it is never sent to the model. A slash command that IS a
+// prompt (a custom command or a skill) carries turnOrigin 'human' where the
+// client writes one, and is then a certain turn start. In a transcript without
+// turnOrigin the two lines can look alike, so a <command-name> line without one
+// is decided by the line after it: local command output makes it mid-turn;
+// anything else (the reply, or nothing yet) makes it a certain turn start.
+//
+// Known limits, both on the side of judging too much rather than too little:
+//  - When the last prompt-like line is a task notification, it cannot be told
+//    whether it arrived in the middle of a turn or started one (an idle session
+//    woken by a finished background task). It is read as mid-turn. For a turn
+//    it did start, the turn's start is then taken to be the prompt before it,
+//    so an entry still open from that earlier turn is judged against this
+//    turn's reply instead of being closed with no verdict (only within the
+//    10-minute limit; see handleSummarize).
+//  - The excerpt for the judge still starts at the last of these lines, so the
+//    part of a turn before a mid-turn line is not in it.
 const MID_TURN_LINE = /^(?:\[Request interrupted|<local-command-stdout>|<local-command-stderr>)/;
+const LOCAL_COMMAND_OUTPUT = /^<local-command-(?:stdout|stderr)>/;
+const COMMAND_LINE = /^<command-name>/;
 
 function parseTurn(raw) {
   let prompt = null;
@@ -164,6 +186,13 @@ function parseTurn(raw) {
   let origin = null;
   let at = null;
   let atExact = false;
+  // A <command-name> line with no turnOrigin, until the next line says whether
+  // it was a local command (see above): its time, or null when it has none.
+  let command;
+  const settle = (localOutput) => {
+    if (command !== undefined && !localOutput) { at = command; atExact = true; }
+    command = undefined;
+  };
   for (const line of String(raw || '').split('\n')) {
     if (!line.trim()) continue;
     let entry;
@@ -179,15 +208,20 @@ function parseTurn(raw) {
       // A user line holding only tool_result blocks is not a prompt.
       const text = stripUndertowInjections(blocks.filter(b => b?.type === 'text').map(b => b.text || '').join('\n')).trim();
       if (text) {
+        settle(LOCAL_COMMAND_OUTPUT.test(text));
         prompt = text; reply = []; origin = hasOrigin ? entry.turnOrigin : null;
-        atExact = hasOrigin ? entry.turnOrigin !== 'task_notification' : !MID_TURN_LINE.test(text);
-        if (atExact) {
-          const ms = Date.parse(entry.timestamp);
-          at = Number.isFinite(ms) ? ms : null;
+        const ms = Date.parse(entry.timestamp);
+        if (!hasOrigin && COMMAND_LINE.test(text)) {
+          command = Number.isFinite(ms) ? ms : null;
+          atExact = false;
+          continue;
         }
+        atExact = hasOrigin ? entry.turnOrigin !== 'task_notification' : !MID_TURN_LINE.test(text);
+        if (atExact) at = Number.isFinite(ms) ? ms : null;
       }
       continue;
     }
+    settle(false);
     for (const b of blocks) {
       if (b?.type === 'text') {
         const text = stripUndertowInjections(b.text || '').trim();
@@ -198,6 +232,7 @@ function parseTurn(raw) {
       }
     }
   }
+  settle(false);
   if (prompt === null && reply.length === 0) return null;
   return { prompt, reply, origin, at, atExact };
 }
@@ -538,7 +573,7 @@ function listableName(n) {
     && n === n.trim() && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(n);
 }
 
-async function handleSummarize({ req_body, session, runCypher, callAnthropic, embedNeuron, randomUUID, isDaemonEnabled, getDaemonConfig, wonder, spider, janitor, prowler, log, skipWonder = false, agentSession = false, holdUnknown = false, summarizeRetry = {} }) {
+async function handleSummarize({ req_body, session, runCypher, callAnthropic, embedNeuron, randomUUID, isDaemonEnabled, getDaemonConfig, wonder, spider, janitor, prowler, log, skipWonder = false, agentSession = false, holdUnknown = false, rosterUnanswered = false, summarizeRetry = {} }) {
   const { session_id, transcript_path, cwd } = req_body;
   const stopAt = Date.now();
 
@@ -615,7 +650,11 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
       log('summarize', 'info', `${leftOver.length} flash entr${leftOver.length === 1 ? 'y' : 'ies'} left over from an earlier turn: closed with no verdict`);
     }
   }
-  const recentFlashes = evaluated.flatMap(f => f.flashes);
+  // The flashes as the session saw them, each once. An entry holds one row per
+  // neuron, so a flash drawn from three neurons is three rows with the same
+  // text; the judge is shown the text once. Its verdict is still applied to
+  // every row of the entry that carries that text (neuronsFor, below).
+  const recentFlashes = [...new Set(evaluated.flatMap(f => f.flashes))];
   // The names of the neurons behind those flashes. An update is applied by exact
   // neuron name, and most flash lines do not carry one, so the summarizer is
   // given the names, but only of neurons that were shown: an entry that records
@@ -741,10 +780,29 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // update is held too, as a carrier neuron that names its target and is
   // applied as the usual supersession when a person releases it (held.js).
   // A session in its own namespace is already apart.
+  // A held update is applied on release to the live neuron it names, so it is
+  // made only for a name that was listed for the summarizer (flashNeuronNames),
+  // the same rule as for an update applied at once (below): any other name is a
+  // guess, and a guess that happens to match a live neuron must not replace it
+  // when someone releases the carrier. An update that names no listed neuron is
+  // offered as a new insight instead, which is held like the turn's others
+  // (under a name of its own when a neuron already has the name it gave: see
+  // the insight loop below).
   const holdAll = holdUnknown && !agentSession && !ns;
-  if (holdAll && parsed.updates?.length) {
+  const fromUpdates = new Set(); // the insights offered in place of an update
+  if (holdAll && Array.isArray(parsed.updates) && parsed.updates.length) {
     for (const upd of parsed.updates) {
       if (!upd?.existing_name) continue;
+      if (!flashNeuronNames.includes(upd.existing_name)) {
+        log('summarize', 'info', 'held update not made: it names no neuron shown in this turn; held as a new insight instead');
+        const offered = {
+          name: upd.existing_name, node_type: 'fact',
+          flash_summary: upd.flash_summary, body: upd.body, event_date: upd.event_date
+        };
+        fromUpdates.add(offered);
+        parsed.insights = [...(Array.isArray(parsed.insights) ? parsed.insights : []), offered];
+        continue;
+      }
       const uid = randomUUID();
       await runCypher(`
           CREATE (n:Neuron {
@@ -782,7 +840,13 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // correction this session already kept. It is NOT compared with the neuron
   // it corrects: a correction always overlaps that neuron, so that comparison
   // would drop every correction.
-  const fromUpdates = new Set(); // the insights offered in place of an update
+  // Known limit: the comparison is on shared words, so it cannot tell the same
+  // correction reworded from a second, different correction of the same fact
+  // (first "trips at 94", later "trips at 92"). The later one shares most of
+  // its words with the first and is counted as a repeat and not written, in
+  // the same turn or a later turn of the session. Only corrections that could
+  // not be applied by name take this path; one that names a listed neuron is
+  // applied as a supersession every time.
   const updateFate = { kept: 0, nameTaken: 0, repeat: 0, unusable: 0, failed: 0 };
   if (!agentSession && !holdAll && Array.isArray(parsed.updates) && parsed.updates.length) {
     //
@@ -834,7 +898,15 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // it (held.js). A session that declared its own namespace is already apart
   // from the live graph, so its insights stay in that namespace.
   const held = (agentSession && !ns) || holdAll;
-  const originKind = agentSession ? 'agent' : (holdUnknown ? 'unknown' : 'human');
+  // origin_kind of what this turn writes (new insights and topic neurons):
+  //   'agent'             an agent session
+  //   'unknown'           held, because a roster did not answer (policy 'hold')
+  //   'roster-unanswered' written live while a roster did not answer (policy
+  //                       'live'): taken for a person's, never confirmed
+  //   'human'             everything else
+  // An update that supersedes a neuron keeps no origin of its own, so a
+  // correction applied during an outage is not marked.
+  const originKind = agentSession ? 'agent' : (holdUnknown ? 'unknown' : (rosterUnanswered ? 'roster-unanswered' : 'human'));
   const insightNs = held ? HELD_NAMESPACE : ns;
   if (agentSession) {
     // Counted, not only logged: a turn where the model offered nothing is
@@ -866,7 +938,11 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
       // A held insight that restates a neuron just injected into this session is
       // an echo, not new knowledge: not written. The matched (live) neuron is
       // logged so the skip can be audited; the insight's own name is not.
-      const echo = held ? echoOf(insight, injected) : null;
+      // An update held as an insight is not compared: it corrects a neuron, and
+      // when that neuron was injected under a name the update did not give, the
+      // correction overlaps it and would always be dropped (the same reason a
+      // correction is never compared with the neuron it corrects, above).
+      const echo = held && !fromUpdate ? echoOf(insight, injected) : null;
       if (echo) {
         countHeld('skippedEcho');
         log('summarize', 'info', `held insight skipped: echo of injected neuron ${echo.neuron.name} (${echo.neuron.uid ?? 'no uid'})`, { detail: `overlap ${echo.score.toFixed(2)}` });
@@ -877,15 +953,24 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
         `MATCH (n:Neuron {name: $name}) WHERE ${nsPredicate('n')}${held ? ' OR n.namespace = $held' : ''} RETURN n.name LIMIT 1`,
         held ? { name: insight.name, ns, held: HELD_NAMESPACE } : { name: insight.name, ns }
       );
-      if (existing.length > 0 && (agentSession || held)) {
+      const uid = randomUUID();
+      let name = insight.name;
+      // A held update refused because it named no neuron shown in its turn
+      // usually guessed the name of a neuron that exists. It is held under a
+      // name of its own (the guess with a short suffix), not dropped: the
+      // person who reviews held neurons decides what it corrects.
+      const renamed = existing.length > 0 && held && fromUpdate;
+      if (renamed) {
+        name = `${insight.name} (held ${String(uid).slice(0, 8)})`;
+        log('summarize', 'info', 'held update kept under a name of its own: a neuron already has the name it gave');
+      } else if (existing.length > 0 && (agentSession || held)) {
         // Counted and logged, never named: an insight from an agent session or
         // a turn of unknown origin that is not written must still leave a trace.
         countHeld('skippedNameTaken');
         log('summarize', 'info', `insight (${kind || 'unknown origin'}) not written: a neuron already has its name`);
       }
-      if (existing.length > 0 && fromUpdate) updateFate.nameTaken++;
-      if (existing.length === 0) {
-        const uid = randomUUID();
+      if (existing.length > 0 && fromUpdate && !renamed) updateFate.nameTaken++;
+      if (existing.length === 0 || renamed) {
         const eventDate = typeof insight.event_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(insight.event_date) ? insight.event_date : null;
         await runCypher(`
             CREATE (n:Neuron {
@@ -899,13 +984,13 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
               event_date: CASE WHEN $eventDate IS NULL THEN NULL ELSE date($eventDate) END
             })
           `, {
-          uid, name: insight.name,
+          uid, name,
           type: agentSession ? nodeTypeForKind(kind) : coerceNodeType(insight.node_type, 'insight'),
           tier: insight.tier || 'T2_working', flash: insight.flash_summary,
           body: insight.body || '', project, ns: insightNs, eventDate,
           originSession: session_id || null, originKind, durableKind: kind
         });
-        const written = { name: insight.name, flash_summary: insight.flash_summary, body: insight.body || '' };
+        const written = { name, flash_summary: insight.flash_summary, body: insight.body || '' };
         writtenThisTurn.push(written);
         if (fromUpdate) {
           updateFate.kept++;
@@ -915,7 +1000,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
         // data: edges cannot cross into the live graph, so they are made when
         // the neuron is released (held.js). Nothing the turn offered is lost.
         if (holdAll) {
-          const heldConns = packConnections(insight.connections, connectionTarget, insight.name);
+          const heldConns = packConnections(insight.connections, connectionTarget, name);
           if (heldConns) {
             await runCypher(
               `MATCH (n:Neuron {uid: $uid}) WHERE n.namespace = $held SET n.held_connections = $conns`,
@@ -1389,7 +1474,13 @@ async function summarizeForTurn(deps, keeper) {
   // A held insight can be released; one written live cannot be taken back. The
   // kind rule and the agent prompt apply only to a session known to be an agent.
   // The session is not flagged, so the next turn asks again.
-  const roster = await keeper.askRoster(sid);
+  //
+  // With agentRosterUnreachable 'live' (the default) such a turn is not held:
+  // it is taken for a person's and written live. Nothing confirmed that it is
+  // a person's, so what it writes is marked origin 'roster-unanswered' instead
+  // of 'human' (rosterUnanswered below), and can be found later by that value.
+  let unanswered = false;
+  const roster = await keeper.askRoster(sid, undefined, { onUnanswered: () => { unanswered = true; } });
   const who = keeper.sessionKind(sid, deps.req_body.cwd);
   let agentSession = false;
   let holdUnknown = false;
@@ -1401,7 +1492,9 @@ async function summarizeForTurn(deps, keeper) {
       deps.log('keeper', 'info', `a roster did not answer: turn of ${String(sid).slice(0, 8)} is held as unknown`);
     }
   }
-  await handleSummarize({ ...deps, skipWonder: reason === 'plumbing', agentSession, holdUnknown });
+  // A session declared human, or already known as an agent, is not in doubt.
+  const rosterUnanswered = unanswered && who.kind !== 'agent' && who.why !== 'declared';
+  await handleSummarize({ ...deps, skipWonder: reason === 'plumbing', agentSession, holdUnknown, rosterUnanswered });
   return { skipped: false };
 }
 

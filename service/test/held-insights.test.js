@@ -589,6 +589,11 @@ function stopDeps(sid, cwd = 'C:/work/app', extra = {}) {
   };
 }
 const createdBy = (h) => h.calls.filter(c => /CREATE \(n:Neuron/.test(c.q)).map(c => c.p);
+// An injection record for neurons shown to the session in the current turn.
+const shownEntry = (names) => ({
+  turn: Date.now(), flashes: names.map(n => `flash of ${n}`), flashNeurons: names, sourceNeurons: names,
+  neuronDomains: {}, neuronDaemons: {}
+});
 
 test("Stop with a roster that does not answer: by default the turn is a person's and is written live", async () => {
   const realFetch = globalThis.fetch;
@@ -601,16 +606,36 @@ test("Stop with a roster that does not answer: by default the turn is a person's
     hookSession(sid);
     const h = stopDeps(sid, 'C:/work/app', {
       insights: [{ name: 'Proofing needs warmth', node_type: 'fact', flash_summary: 'Dough proofs faster when warm', body: 'Two sentences of body. Enough to pass.' }],
-      updates: []
+      updates: [],
+      train_of_thought: ['Dough proofing', 'Kitchen temperature']
     });
     await summarizeForTurn(h.deps, keeper);
     assert.deepEqual(h.prompts, [SUMMARIZE_SYSTEM_PROMPT]);
     const all = createdBy(h);
+    assert.equal(all.length, 3, 'one insight and two topic neurons');
     assert.ok(all.length >= 1 && all.every(p => p.ns === null), 'written to the live graph, nothing held');
     const after = heldCounters();
     assert.equal(after.heldOnUnknownTurns, before.heldOnUnknownTurns);
     assert.equal(after.heldWritten, before.heldWritten);
     assert.equal(keeper.isAgentSession(sid).agent, false, 'not flagged');
+    // Nothing confirmed the session is a person's: what it wrote says so.
+    assert.ok(all.every(p => p.originKind === 'roster-unanswered'), 'insights and topic neurons carry the distinct origin');
+
+    // A session declared human before the outage is not in doubt.
+    const declared = id('stop-outage-live-declared');
+    hookSession(declared);
+    keeper.setKind(declared, 'human');
+    resetRosterCache();
+    const d = stopDeps(declared);
+    await summarizeForTurn(d.deps, keeper);
+    assert.ok(createdBy(d).length >= 1 && createdBy(d).every(p => p.ns === null && p.originKind === 'human'));
+
+    // The roster answers again and does not list the session: a person's, confirmed.
+    resetRosterCache();
+    globalThis.fetch = rosterUp([]);
+    const again = stopDeps(sid);
+    await summarizeForTurn(again.deps, keeper);
+    assert.ok(createdBy(again).length >= 1 && createdBy(again).every(p => p.originKind === 'human'));
   } finally {
     globalThis.fetch = realFetch;
     resetRosterCache();
@@ -635,6 +660,8 @@ test("Stop with a roster that does not answer and agentRosterUnreachable 'hold':
       ],
       updates: [{ existing_name: 'Old fact', flash_summary: 'New text', body: 'Two sentences of body. Enough to pass.', reason: 'changed' }]
     });
+    // 'Old fact' was shown to the session this turn, so its name was listed for the summarizer.
+    h.deps.session.pendingFlashes.push(shownEntry(['Old fact']));
     await summarizeForTurn(h.deps, keeper);
     // The session may be a person's: the ordinary prompt, and no kind rule.
     assert.deepEqual(h.prompts, [SUMMARIZE_SYSTEM_PROMPT], 'the ordinary prompt, not the agent one');
@@ -685,6 +712,92 @@ test("Stop with a roster that does not answer and agentRosterUnreachable 'hold':
     const again = stopDeps(sid);
     await summarizeForTurn(again.deps, keeper);
     assert.deepEqual(again.prompts, [SUMMARIZE_SYSTEM_PROMPT]);
+  } finally {
+    globalThis.fetch = realFetch;
+    resetRosterCache();
+    keeper.init({ daemonConfig: BASE_CFG });
+  }
+});
+
+test('a held update is made only for a neuron shown this turn; one that names any other neuron is held as a new insight', async () => {
+  const realFetch = globalThis.fetch;
+  keeper.init({ daemonConfig: { ...BASE_CFG, agentRosters: ['http://roster/'], agentRosterUnreachable: 'hold' } });
+  try {
+    resetRosterCache();
+    globalThis.fetch = rosterDown;
+    const before = heldCounters();
+    const sid = id('stop-unknown-update-names');
+    hookSession(sid);
+    const h = stopDeps(sid, 'C:/work/app', {
+      insights: [],
+      updates: [
+        { existing_name: 'Shown fact', flash_summary: 'Corrected text', body: 'Two sentences of body. Enough to pass.', reason: 'changed' },
+        { existing_name: 'Guessed name', flash_summary: 'Text for a neuron nobody showed', body: 'Another two sentences. Quite unlike the first.', reason: 'guess' }
+      ]
+    });
+    h.deps.session.pendingFlashes.push(shownEntry(['Shown fact']));
+    await summarizeForTurn(h.deps, keeper);
+
+    const all = createdBy(h);
+    assert.ok(all.every(p => p.ns === HELD_NAMESPACE), 'nothing goes live');
+    const carriers = all.filter(p => p.target);
+    assert.deepEqual(carriers.map(p => p.target), ['Shown fact'], 'one carrier, for the neuron that was shown');
+    const insights = all.filter(p => !p.target);
+    assert.deepEqual(insights.map(p => p.name), ['Guessed name'], 'the other update is kept as a held insight of its own');
+    assert.equal(insights[0].originKind, 'unknown');
+    assert.ok(!h.calls.some(c => /held_update_of/.test(c.q) && c.p?.target === 'Guessed name'), 'no carrier can later supersede a neuron the turn only guessed at');
+    const after = heldCounters();
+    assert.equal(after.heldUpdates - before.heldUpdates, 1);
+    assert.equal(after.heldWritten - before.heldWritten, 2);
+  } finally {
+    globalThis.fetch = realFetch;
+    resetRosterCache();
+    keeper.init({ daemonConfig: BASE_CFG });
+  }
+});
+
+test('a held update that names a live neuron nobody was shown is held under a name of its own, even when it overlaps a shown neuron', async () => {
+  const realFetch = globalThis.fetch;
+  keeper.init({ daemonConfig: { ...BASE_CFG, agentRosters: ['http://roster/'], agentRosterUnreachable: 'hold' } });
+  try {
+    resetRosterCache();
+    globalThis.fetch = rosterDown;
+    const before = heldCounters();
+    const sid = id('stop-unknown-update-name-taken');
+    hookSession(sid);
+    const h = stopDeps(sid, 'C:/work/app', {
+      insights: [],
+      updates: [
+        { existing_name: 'Breaker trip point', flash_summary: 'The breaker trips at 92 degrees', body: 'The breaker trips at 92 degrees now. It was moved after the last outage.', reason: 'changed' }
+      ]
+    });
+    // 'Breaker limit' was shown this turn; the update guessed another name, which a live neuron has.
+    h.deps.session.pendingFlashes.push(shownEntry(['Breaker limit']));
+    const logs = [];
+    h.deps.log = (source, level, msg) => logs.push(msg);
+    h.deps.runCypher = async (q, p) => {
+      h.calls.push({ q, p });
+      if (/n\.name IN \$names/.test(q)) {
+        return [{ name: 'Breaker limit', uid: 'shown-uid', flash_summary: 'The breaker trips at 94 degrees', body: 'The breaker trips at 94 degrees. It was set after the last outage.' }];
+      }
+      if (/RETURN n\.name LIMIT 1/.test(q) && p?.name === 'Breaker trip point') return [{ 'n.name': 'Breaker trip point' }];
+      return [];
+    };
+    await summarizeForTurn(h.deps, keeper);
+
+    const all = createdBy(h);
+    assert.ok(all.every(p => p.ns === HELD_NAMESPACE), 'nothing goes live');
+    assert.ok(!all.some(p => p.target), 'no carrier: the update named no neuron shown this turn');
+    const insights = all.filter(p => !p.target);
+    assert.equal(insights.length, 1, 'the correction is kept, not dropped as a taken name or an echo');
+    assert.match(insights[0].name, /^Breaker trip point \(held \S+\)$/);
+    assert.equal(insights[0].flash, 'The breaker trips at 92 degrees');
+    assert.ok(logs.some(m => /held update not made: it names no neuron shown/.test(m)), 'the refusal is logged');
+    assert.ok(logs.some(m => /held update kept under a name of its own/.test(m)));
+    const after = heldCounters();
+    assert.equal(after.heldWritten - before.heldWritten, 1);
+    assert.equal(after.skippedNameTaken - before.skippedNameTaken, 0);
+    assert.equal(after.skippedEcho - before.skippedEcho, 0);
   } finally {
     globalThis.fetch = realFetch;
     resetRosterCache();

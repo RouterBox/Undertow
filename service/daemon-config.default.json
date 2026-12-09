@@ -10,9 +10,12 @@
     "spider": {
       "enabled": true,
       "schedule": "session-end",
-      "pruneEnabled": false,
+      "pruneUnusedNeurons": false,
       "pruneThreshold": 5,
       "pruneMinAge": 30,
+      "pruneMinSurfaced": 5,
+      "pruneMinDismissed": 3,
+      "runLockStaleMinutes": 360,
       "similarityThreshold": 0.6,
       "maxNewEdgesPerRun": 50,
       "precomputeGDS": true,
@@ -31,7 +34,7 @@
       "onlyDuringExploration": true,
       "adjacentTopicsOnly": true,
       "perplexityModel": "sonar",
-      "swarmLexicon": []
+      "privateTerms": []
     },
     "janitor": {
       "enabled": true,
