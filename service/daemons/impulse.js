@@ -31,11 +31,15 @@ function mapCwdToProject(cwd) {
 // projects, not one of them, so a shallower key matches only itself.
 // A home directory is above many projects too, at whatever depth it sits:
 // /home/name and /Users/name are two segments and fall under the depth rule,
-// but c:/users/name is three, so home directories are recognised by their
-// shape (HOME_DIR) and never count as the folder above.
+// but c:/users/name is three and /mnt/c/users/name (the same folder seen from
+// WSL) four, so home directories are recognised by their shape (HOME_DIR) and
+// never count as the folder above. Only /home/<name> at the filesystem root and
+// users/<name> at a drive root (c:/, /mnt/c/, or / on macOS) are home
+// directories: a folder named home on a drive (d:/home/...) is an ordinary
+// project folder.
 // Untagged and 'general' neurons belong to every project.
 const PROJECT_MIN_DEPTH = 3; // c:/work/app, /home/name/app
-const HOME_DIR = /^(?:[a-z]:)?\/(?:users|home)\/[^/]+$/; // on a projectPath(): lower case, '/' separators
+const HOME_DIR = /^(?:\/home|(?:[a-z]:|\/mnt\/[a-z])?\/users)\/[^/]+$/; // on a projectPath(): lower case, '/' separators
 
 function isNeuronInProject(neuron, projectTag) {
   if (!projectTag) return true;
