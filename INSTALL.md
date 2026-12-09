@@ -177,6 +177,8 @@ curl -X POST http://localhost:7474/db/neo4j/tx/commit \
   }'
 ```
 
+The statements run as one transaction: if the response has anything in its `errors` list, none of them was applied. The service does not create these itself. Check that the constraint exists with `SHOW CONSTRAINTS` (in the Neo4j Browser at http://localhost:7474). If Neo4j refuses the constraint because the `neuron_name` index already covers `name`, run `DROP INDEX neuron_name` and send the request again without the `neuron_name` line: the constraint brings its own index on `name`.
+
 ### Step 7: Start Undertow
 
 ```bash

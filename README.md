@@ -261,7 +261,7 @@ claude mcp add --transport http undertow http://127.0.0.1:3030/mcp
 
 Twelve tools: `undertow_health_check`, `undertow_query`, `undertow_chase`, `undertow_stats`, `undertow_patterns`, `undertow_correct`, `undertow_ingest`, `undertow_spider`, `undertow_logs`, `undertow_neighbors`, `undertow_feedback`, `undertow_held`. Each returns the route's JSON plus `http_status`, flagged `isError` on non-2xx. The first eleven keep the names of the standalone `undertow-mcp` 1.1.0 stdio server, so this endpoint can replace it — except that the mutating tools are off by default (see `UNDERTOW_MCP_ALLOW_MUTATIONS` below). `undertow_held` lists the neurons held from agent sessions (see [docs/KEEPER.md](docs/KEEPER.md)).
 
-A Keeper cwd rule can only be applied to a tool call if the client says which folder its session runs in: add the request header `X-Undertow-Cwd: <folder>` to the MCP entry. This matters for the `off` tier. A tool call from an excluded folder or session is refused only when it carries that header, a `cwd` argument (`undertow_query`), or the session's real `session_id`. `undertow_stats`, `undertow_patterns`, `undertow_logs`, `undertow_health_check` and `undertow_correct` take no session id, so through an MCP entry without the header a session in an excluded folder can still read memory. Where that must not happen, give the folder no Undertow MCP entry, or set `UNDERTOW_API_TOKEN` and keep the token away from it (the token closes `/mcp`; the plain read-only GET routes stay open). More in [docs/KEEPER.md](docs/KEEPER.md).
+A Keeper cwd rule can only be applied to a tool call if the client says which folder its session runs in: add the request header `X-Undertow-Cwd: <folder>` to the MCP entry. This matters for the `off` tier. A tool call from an excluded folder or session is refused only when it carries that header, a `cwd` argument (`undertow_query`), or the session's real `session_id`. `undertow_stats`, `undertow_patterns`, `undertow_logs`, `undertow_health_check` and `undertow_correct` take no session id, and `undertow_neighbors` passes one on only with `held: true`, so through an MCP entry without the header a session in an excluded folder can still read memory. Where that must not happen, give the folder no Undertow MCP entry, or set `UNDERTOW_API_TOKEN` and keep the token away from it (the token closes `/mcp`; the plain read-only GET routes stay open). More in [docs/KEEPER.md](docs/KEEPER.md).
 
 ### Network and access
 
@@ -360,7 +360,13 @@ MATCH (n:Neuron) WHERE n.pruned_at IS NOT NULL
 RETURN n.name, n.flash_summary, n.pruned_at ORDER BY n.pruned_at DESC;
 ```
 
-Restore one, giving it its name back (the part before ` (pruned ...)`; names are unique, so this fails if a newer neuron has taken it):
+The date and time in the name are UTC. Restore one by giving it its name back (the part before ` (pruned ...)`). First check that no newer neuron has taken that name; this must return 0:
+
+```cypher
+MATCH (n:Neuron {name: "Old cache key format"}) RETURN count(n);
+```
+
+The service does not create a uniqueness constraint on names. With the `neuron_unique_name` constraint from Step 6 of [INSTALL.md](INSTALL.md) a clashing rename fails; without it, it succeeds and leaves two neurons with one name. Then:
 
 ```cypher
 MATCH (n:Neuron {name: "Old cache key format (pruned 2026-12-08 14:05)"})

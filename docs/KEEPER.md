@@ -102,8 +102,8 @@ can tell where it comes from, which takes one of three things: the
 (`undertow_query` has one), or a `session_id` argument that is the session's
 real id (the hooks registered that id at tier `off`). `undertow_stats`,
 `undertow_patterns`, `undertow_logs`, `undertow_health_check` and
-`undertow_correct` take no session id, and the other tools accept any string as
-one. So a session in an off folder that reaches `/mcp` through an entry without
+`undertow_correct` take no session id, `undertow_neighbors` passes one on only
+with `held: true`, and the other tools accept any string as one. So a session in an off folder that reaches `/mcp` through an entry without
 the header can still read memory. The header is fixed per MCP entry, which
 suits a project-scoped entry, not one user-scoped entry shared by every folder.
 
