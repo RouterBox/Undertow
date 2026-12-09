@@ -80,7 +80,8 @@ function commit(r, files, { message = 'a change', extraEnv, remove = [] } = {}) 
   return git(r.dir, ['rev-parse', 'HEAD']);
 }
 
-const short = (r, sha) => git(r.dir, ['rev-parse', '--short', sha]);
+// Every report names a commit by its full hash, so it can be copied into UNDERTOW_GUARD_ALLOW.
+const full = (r, sha) => git(r.dir, ['rev-parse', sha]);
 
 // Runs the guard as git would for `git push <remote> <to>`, the remote ref being at `from`.
 function guard(r, { from = r.base, to, remote = 'origin', url = PUBLIC_URL, ref = 'refs/heads/work', extraEnv } = {}) {
@@ -132,7 +133,7 @@ test('a path under a user folder in an added line is refused, with commit, file,
     const sha = commit(r, { 'notes.md': `first line\nsee ${p} for details\n` });
     const out = guard(r, { from });
     assert.equal(out.status, 1, `not refused: ${p}`);
-    assert.ok(out.err.includes(`${short(r, sha)} notes.md:2: path under a user folder: `), out.err);
+    assert.ok(out.err.includes(`${full(r,sha)} notes.md:2: path under a user folder: `), out.err);
     assert.ok(out.err.includes('someone'), out.err);
     from = sha;
   }
@@ -151,7 +152,7 @@ function eachWay(file, { refused = [], passes = [] }, label) {
     const sha = commit(r, { [file]: `${text}\n` });
     const out = guard(r, { from });
     assert.equal(out.status, 1, `not refused: ${text}`);
-    assert.ok(out.err.includes(`${short(r, sha)} ${file}:1: ${label}: `), out.err);
+    assert.ok(out.err.includes(`${full(r,sha)} ${file}:1: ${label}: `), out.err);
     from = sha;
   }
 }
@@ -238,6 +239,42 @@ const SECRET_SHAPES = {
     hit: ['-----BEGIN ' + 'PRIVATE KEY-----', '-----BEGIN ' + 'EC PRIVATE KEY-----', '-----BEGIN ' + 'ENCRYPTED PRIVATE KEY-----'],
     miss: ['-----BEGIN ' + 'PUBLIC KEY-----', '-----BEGIN ' + 'CERTIFICATE-----']
   },
+  'GitLab token': {
+    hit: ['gl' + 'pat-' + 'a1B2c3D4e5F6g7H8i9J0'],
+    miss: ['gl' + 'pat-' + 'short', 'gl' + 'pat-' + 'your-token-goes-here', 'gl' + 'pat-' + '...']
+  },
+  'Hugging Face token': {
+    hit: ['h' + 'f_' + 'a1B2c3D4'.repeat(4) + 'ab'],
+    miss: ['h' + 'f_' + 'hub_download_and_cache_the_model_files', 'h' + 'f_' + 'short', 'she' + 'lf_' + 'a1B2c3D4'.repeat(4)]
+  },
+  'npm token': {
+    hit: ['np' + 'm_' + 'a1B2c3D4'.repeat(4) + 'a1B2'],
+    miss: ['np' + 'm_' + 'config_registry_and_other_settings_of_a_long_name', 'np' + 'm_' + 'short']
+  },
+  'Slack webhook URL': {
+    hit: ['https://hooks.sl' + 'ack.com/services/T' + 'A1B2C3D4' + '/B' + 'A1B2C3D4' + '/' + 'a1B2c3D4'.repeat(3)],
+    miss: ['https://hooks.sl' + 'ack.com/services/T' + '00000000/B00000000/' + 'X'.repeat(24), 'https://hooks.sl' + 'ack.com/services/...']
+  },
+  'URL with a password, more forms': {
+    hit: [
+      'postgresql+psycopg2' + '://svc:' + 'Xk9pQ2wLm' + '@db.internal:5432/app',
+      'postgresql+asyncpg' + '://svc:' + 'Xk9pQ2wLm' + '@db.internal:5432/app',
+      'mssql+pyodbc' + '://svc:' + 'Xk9pQ2wLm' + '@db.internal/app',
+      'https' + '://svc:' + 'Xk9pQ2wLm' + '@git.example.net/org/repo.git',
+      'mysql' + '://root:' + 'Admin@123' + '@localhost/x',
+      'postgres' + '://admin:' + 'SuperSecret2024!' + '@prod-db.internal/x'
+    ],
+    miss: [
+      'https' + '://localhost:3000/@vite/client',
+      'https' + '://registry.example.net:443/@scope/pkg',
+      'https' + '://user:' + '${TOKEN}' + '@git.example.net/x.git',
+      'https' + '://oauth2:' + '$CI_TOKEN' + '@git.example.net/x.git',
+      'https' + '://user:' + 'password' + '@example.com/',
+      'https' + '://USERNAME:' + 'TOKEN' + '@git.example.net/x.git',
+      'postgresql+psycopg2' + '://user:' + 'password' + '@localhost/app',
+      'mailto:someone@example.com see https' + '://example.com:8443/a'
+    ]
+  },
   'database URL with a password': {
     hit: [
       'postgres' + '://app:' + 'Tr0ub4dor3' + '@db.internal:5432/app',
@@ -278,7 +315,7 @@ for (const [shape, { hit, miss }] of Object.entries(SECRET_SHAPES)) {
       const sha = commit(r, { 'config.txt': `value = ${text}\n` });
       const out = guard(r, { from });
       assert.equal(out.status, 1, `not refused: ${text}`);
-      assert.ok(out.err.includes(`${short(r, sha)} config.txt:1: secret shape: `), out.err);
+      assert.ok(out.err.includes(`${full(r,sha)} config.txt:1: secret shape: `), out.err);
       from = sha;
     }
   });
@@ -293,7 +330,7 @@ for (const [shape, { hit, miss }] of Object.entries(SECRET_SHAPES)) {
 
 test('other built-in shapes in added lines are refused', { skip }, () => {
   const cases = {
-    'UUID-shaped id': randomUUID(),
+    'session id': 'session_id=' + randomUUID(),
     'session link': 'https://claude.ai/code/' + 'session_' + '01ABCDEF',
     'secret shape': 'sk-' + 'ant-' + 'api03abcdef',
     'secret shape 2': 'gh' + 'p_' + 'a1'.repeat(18),
@@ -308,7 +345,7 @@ test('other built-in shapes in added lines are refused', { skip }, () => {
     const sha = commit(r, { 'config.txt': `value = ${text}\n` }, { message: `set ${label.replace(/\W/g, ' ')}` });
     const out = guard(r, { from });
     assert.equal(out.status, 1, `not refused: ${label}`);
-    assert.ok(out.err.includes(`${short(r, sha)} config.txt:1: ${label.replace(/ \d$/, '')}: `), out.err);
+    assert.ok(out.err.includes(`${full(r,sha)} config.txt:1: ${label.replace(/ \d$/, '')}: `), out.err);
     from = sha;
   }
 });
@@ -319,7 +356,7 @@ test('a private pattern from the local file is refused; the pattern itself is ne
   const sha = commit(r, { 'plan.md': 'the plan\nship the ZebraProject next week\n' });
   const out = guard(r);
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, sha)} plan.md:2: private pattern: ZebraProject`), out.err);
+  assert.ok(out.err.includes(`${full(r,sha)} plan.md:2: private pattern: ZebraProject`), out.err);
   assert.ok(!out.err.includes('zebra[') && !out.err.includes('quagga'), 'patterns are not printed');
 });
 
@@ -339,12 +376,12 @@ test('a private path is refused: exact path, or anything under a directory line'
   const exact = commit(r, { 'ops/runbook.md': 'steps\n' });
   let out = guard(r);
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, exact)} private path: ops/runbook.md`), out.err);
+  assert.ok(out.err.includes(`${full(r,exact)} private path: ops/runbook.md`), out.err);
 
   const under = commit(r, { 'vault/a/b.txt': 'x\n' });
   out = guard(r, { from: exact });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, under)} private path: vault/a/b.txt`), out.err);
+  assert.ok(out.err.includes(`${full(r,under)} private path: vault/a/b.txt`), out.err);
 
   // Near misses, and a commit that only deletes the private files, pass.
   const near = commit(r, { 'ops/runbook.md.txt': 'x\n', 'vault.md': 'x\n' });
@@ -370,7 +407,7 @@ test('an author or committer e-mail that matches the local private-emails file i
     const sha = commit(r, { 'a.txt': 'fine\n' }, { extraEnv });
     const out = guard(r);
     assert.equal(out.status, 1, who);
-    assert.ok(out.err.includes(`${short(r, sha)} ${who} e-mail matches the local private-emails list: ${personal}`), out.err);
+    assert.ok(out.err.includes(`${full(r,sha)} ${who} e-mail matches the local private-emails list: ${personal}`), out.err);
     assert.equal(out.err.split('\n').filter(l => l.includes('e-mail matches')).length, 1, `only the ${who}`);
     assert.ok(!out.err.includes('@MAIL'), 'patterns are not printed');
   }
@@ -392,7 +429,7 @@ test('a hit in a commit message is refused', { skip }, () => {
   const sha = commit(r, { 'a.txt': 'fine\n' }, { message: `Fix the thing\n\nSeen in session ${id}.` });
   const out = guard(r);
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, sha)} (commit message):3: UUID-shaped id: ${id}`), out.err);
+  assert.ok(out.err.includes(`${full(r,sha)} (commit message):3: session id: session ${id}`), out.err);
 });
 
 test('removed lines do not trigger', { skip }, () => {
@@ -421,7 +458,7 @@ test('UNDERTOW_GUARD_ALLOW skips exactly the commits named by full hash', { skip
   const r = repo();
   const sha = commit(r, { 'notes.md': `see ${winPath('/')}\n` });
   assert.equal(guard(r).status, 1);
-  assert.equal(guard(r, { extraEnv: { UNDERTOW_GUARD_ALLOW: short(r, sha) } }).status, 1, 'a short hash is not enough');
+  assert.equal(guard(r, { extraEnv: { UNDERTOW_GUARD_ALLOW: sha.slice(0, 12) } }).status, 1, 'a short hash is not enough');
   const allowed = guard(r, { extraEnv: { UNDERTOW_GUARD_ALLOW: sha } });
   assert.equal(allowed.status, 0, allowed.err);
   assert.match(allowed.err, /not checked: listed in UNDERTOW_GUARD_ALLOW/);
@@ -447,7 +484,7 @@ test('a new ref is checked back to what the remote being pushed to already has',
   // Pushed to another URL, the same history is new there, whatever origin has.
   out = guard(r, { from: ZERO, remote: OTHER_URL, url: OTHER_URL });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, old)} old.md:1:`), out.err);
+  assert.ok(out.err.includes(`${full(r,old)} old.md:1:`), out.err);
 
   // A commit that only the private remote has is new to the public one.
   writeFileSync(join(r.hooks, 'private-remotes'), `# the private mirror\n${PRIVATE_URL}\n`);
@@ -455,7 +492,7 @@ test('a new ref is checked back to what the remote being pushed to already has',
   git(r.dir, ['update-ref', 'refs/remotes/vault/main', priv]);
   out = guard(r, { from: ZERO });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, priv)} p.md:1:`), out.err);
+  assert.ok(out.err.includes(`${full(r,priv)} p.md:1:`), out.err);
 
   // The private remote itself is not checked.
   out = guard(r, { from: ZERO, remote: 'vault', url: PRIVATE_URL });
@@ -464,7 +501,7 @@ test('a new ref is checked back to what the remote being pushed to already has',
   const next = commit(r, { 'n.md': `next: ${winPath('/')}\n` });
   out = guard(r, { from: ZERO, remote: 'vault', url: 'https://example.invalid/elsewhere.git' });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, next)} n.md:1:`), out.err);
+  assert.ok(out.err.includes(`${full(r,next)} n.md:1:`), out.err);
 });
 
 test('a merge is checked for what it adds itself, not for what it merges', { skip }, () => {
@@ -482,12 +519,12 @@ test('a merge is checked for what it adds itself, not for what it merges', { ski
   const merge = commit(r, { 'f.txt': `one\nTWO both ${userPath('', 'home', 'someone', 'x')}\nthree\n` }, { message: 'merge side' });
   const out = guard(r, { from: mainTip, extraEnv: { UNDERTOW_GUARD_ALLOW: git(r.dir, ['rev-parse', 'side']) } });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, merge)} f.txt:2: path under a user folder`), out.err);
+  assert.ok(out.err.includes(`${full(r,merge)} f.txt:2: path under a user folder`), out.err);
   assert.equal(out.err.split('\n').filter(l => l.includes('path under a user folder')).length, 1, 'side.md is not reported against the merge');
 
   // The side branch's own commit is in the pushed range and is reported as itself.
   const all = guard(r, { from: start });
-  assert.ok(all.err.includes(`${short(r, git(r.dir, ['rev-parse', 'side']))} side.md:1:`), all.err);
+  assert.ok(all.err.includes(`${full(r,git(r.dir, ['rev-parse', 'side']))} side.md:1:`), all.err);
 });
 
 test('install-hooks.sh installs the guard, keeps a previous hook aside, and git push then runs it', { skip }, () => {
@@ -512,7 +549,7 @@ test('install-hooks.sh installs the guard, keeps a previous hook aside, and git 
   const sha = commit(r, { 'notes.md': `see ${winPath('/')}\n` });
   const refused = push('HEAD:refs/heads/work');
   assert.notEqual(refused.status, 0);
-  assert.ok(refused.stderr.includes(`${short(r, sha)} notes.md:1: path under a user folder`), refused.stderr);
+  assert.ok(refused.stderr.includes(`${full(r,sha)} notes.md:1: path under a user folder`), refused.stderr);
   assert.equal(git(bare, ['rev-parse', 'refs/heads/work']), git(r.dir, ['rev-parse', 'HEAD~1']), 'the remote did not move');
 
   // Once the remote has that commit (a reviewed exception), a new branch on top
@@ -565,7 +602,7 @@ test('a rebased branch pushed to another remote is judged on the upstream commit
   git(r.dir, ['remote', 'add', 'mirror', OTHER_URL]);
   const out = guard(r, { from: oldTip, remote: 'mirror', url: OTHER_URL });
   assert.equal(out.status, 1, 'what origin has is new to the mirror');
-  assert.ok(out.err.includes(`${short(r, upstream)} upstream.md:1: path under a user folder`), out.err);
+  assert.ok(out.err.includes(`${full(r,upstream)} upstream.md:1: path under a user folder`), out.err);
 });
 
 test('a commit that only another remote has is checked, whether or not that remote is listed as private', { skip }, () => {
@@ -578,7 +615,7 @@ test('a commit that only another remote has is checked, whether or not that remo
     commit(r, { 'new.md': 'clean\n' });
     const out = guard(r, { from: from === 'base' ? r.base : from });
     assert.equal(out.status, 1, `not refused (remote ref at ${from})`);
-    assert.ok(out.err.includes(`${short(r, inner)} i.md:1:`), out.err);
+    assert.ok(out.err.includes(`${full(r,inner)} i.md:1:`), out.err);
   }
 });
 
@@ -591,7 +628,7 @@ test('tracking refs of a remote with separate fetch and push URLs excuse nothing
   commit(r, { 'new.md': 'clean\n' });
   const out = guard(r, { from: ZERO });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, fetched)} u.md:1:`), out.err);
+  assert.ok(out.err.includes(`${full(r,fetched)} u.md:1:`), out.err);
 });
 
 test('a rebased branch with a problem in its own commit is refused, naming only that commit', { skip }, () => {
@@ -599,8 +636,8 @@ test('a rebased branch with a problem in its own commit is refused, naming only 
   const own = commit(r, { 'notes.md': `see ${winPath('/')}\n` });
   const out = guard(r, { from: oldTip, url });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, own)} notes.md:1: path under a user folder`), out.err);
-  assert.ok(!out.err.includes(short(r, upstream)), `the upstream commit is not named: ${out.err}`);
+  assert.ok(out.err.includes(`${full(r,own)} notes.md:1: path under a user folder`), out.err);
+  assert.ok(!out.err.includes(full(r,upstream)), `the upstream commit is not named: ${out.err}`);
 });
 
 test('on an existing ref, a commit that only a private remote has is still checked', { skip }, () => {
@@ -613,7 +650,7 @@ test('on an existing ref, a commit that only a private remote has is still check
   commit(r, { 'new.md': 'clean\n' });
   const out = guard(r);                       // the remote ref is at `base`
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, priv)} p.md:1:`), out.err);
+  assert.ok(out.err.includes(`${full(r,priv)} p.md:1:`), out.err);
 
   // The same commit on a tracking ref of the checked remote is already public there.
   git(r.dir, ['update-ref', 'refs/remotes/origin/main', priv]);
@@ -635,13 +672,13 @@ test('a private pattern is matched against the path of every changed file, once,
   const bin = commit(r, { 'art/ZebraProject-logo.bin': Buffer.from([0, 1, 2, 0, 255, 10, 0]) });
   let out = guard(r);
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, bin)} art/ZebraProject-logo.bin (file path): private pattern: ZebraProject`), out.err);
+  assert.ok(out.err.includes(`${full(r,bin)} art/ZebraProject-logo.bin (file path): private pattern: ZebraProject`), out.err);
 
   const text = commit(r, { 'zebra-project-notes.txt': 'one\ntwo\nthree\n' });
   out = guard(r, { from: bin });
   assert.equal(out.status, 1);
   assert.equal(out.err.split('\n').filter(l => l.includes('private pattern')).length, 1, `one hit for the path, not one per line: ${out.err}`);
-  assert.ok(out.err.includes(`${short(r, text)} zebra-project-notes.txt (file path): private pattern: zebra-project`), out.err);
+  assert.ok(out.err.includes(`${full(r,text)} zebra-project-notes.txt (file path): private pattern: zebra-project`), out.err);
 
   // Deleting the files does not name their paths again.
   commit(r, {}, { remove: ['art/ZebraProject-logo.bin', 'zebra-project-notes.txt'], message: 'remove them' });
@@ -661,7 +698,7 @@ test('content git does not diff as text is read: binary files, UTF-16 text, file
     const sha = commit(r, { [name]: content });
     const out = guard(r, { from });
     assert.equal(out.status, 1, `not refused: ${name}`);
-    assert.ok(out.err.includes(`${short(r, sha)} ${name} (binary file): path under a user folder: `), out.err);
+    assert.ok(out.err.includes(`${full(r,sha)} ${name} (binary file): path under a user folder: `), out.err);
     assert.ok(out.err.includes('someone'), out.err);
     from = sha;
   }
@@ -683,7 +720,7 @@ test('a merge is searched for the binary files it changes itself, not for the on
   const merge = commit(r, { 'merge.bin': Buffer.concat([Buffer.from([0]), Buffer.from(userPath('', 'home', 'someone', 'y'))]) }, { message: 'merge side' });
   const out = guard(r, { from: mainTip, extraEnv: { UNDERTOW_GUARD_ALLOW: side } });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, merge)} merge.bin (binary file): path under a user folder`), out.err);
+  assert.ok(out.err.includes(`${full(r,merge)} merge.bin (binary file): path under a user folder`), out.err);
   assert.ok(!out.err.includes('side.bin'), `side.bin is not reported against the merge: ${out.err}`);
 });
 
@@ -697,7 +734,7 @@ test('the message and tagger of an annotated tag are read', { skip }, () => {
 
   let out = push();
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`tag v1 (tag message):3: UUID-shaped id: ${id}`), out.err);
+  assert.ok(out.err.includes(`tag v1 (tag message):3: session id: session ${id}`), out.err);
   assert.ok(!out.err.includes('e-mail'), out.err);
 
   writeFileSync(join(r.hooks, 'private-emails'), '@mail\\.example\\.org$\n');
@@ -769,7 +806,7 @@ test('public-remotes: what a listed remote has counts as published for a push to
   const own = commit(r, { 'mine.md': `mine: ${winPath('/')}\n` });
   out = guard(r, { from: ZERO });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, own)} mine.md:1:`), out.err);
+  assert.ok(out.err.includes(`${full(r,own)} mine.md:1:`), out.err);
   assert.ok(!out.err.includes('old.md'), out.err);
 });
 
@@ -786,7 +823,7 @@ test('a very long single line is read in bounded time', { skip }, () => {
   started = Date.now();
   out = guard(r, { from: git(r.dir, ['rev-parse', 'HEAD~1']) });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, sha)} dist/app.min.js:1: path under a user folder`), out.err);
+  assert.ok(out.err.includes(`${full(r,sha)} dist/app.min.js:1: path under a user folder`), out.err);
   assert.ok(Date.now() - started < 30000, `took ${Date.now() - started} ms`);
 });
 
@@ -818,7 +855,7 @@ test('the reader\'s git configuration does not change what is read', { skip }, (
   }
   const out = guard(r, { from: ZERO, to: root });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, root)} notes.md:1: path under a user folder`), out.err);
+  assert.ok(out.err.includes(`${full(r,root)} notes.md:1: path under a user folder`), out.err);
 });
 
 test('log.showSignature: what git prints ahead of a commit with a signature does not shift the e-mail check', { skip }, () => {
@@ -852,21 +889,21 @@ test('log.showSignature: what git prints ahead of a commit with a signature does
 
   const out = guard(r);
   assert.equal(out.status, 1, out.err);
-  assert.ok(out.err.includes(`${short(r, sha)} committer e-mail matches the local private-emails list: ${personal}`), out.err);
+  assert.ok(out.err.includes(`${full(r,sha)} committer e-mail matches the local private-emails list: ${personal}`), out.err);
   assert.ok(!out.err.includes('author e-mail'), out.err);
 });
 
 test('binary files are searched for secrets and private patterns, not for ids', { skip }, () => {
   const r = repo();
   const png = (text) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]), Buffer.from(text), Buffer.from([0, 0, 0, 0])]);
-  const withId = commit(r, { 'logo.png': png(`xmp.did:${randomUUID()} https://claude.ai/code/` + 'session_' + '01ABCDEF') });
+  const withId = commit(r, { 'logo.png': png(`xmp.did:${randomUUID()} session_id=${randomUUID()} https://claude.ai/code/` + 'session_' + '01ABCDEF') });
   let out = guard(r);
   assert.equal(out.status, 0, out.err);
 
   const sha = commit(r, { 'logo.png': png('key=' + 'gh' + 'p_' + 'a1'.repeat(18)) });
   out = guard(r, { from: withId });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, sha)} logo.png (binary file): secret shape: `), out.err);
+  assert.ok(out.err.includes(`${full(r,sha)} logo.png (binary file): secret shape: `), out.err);
 });
 
 test('a pure rename is judged on its new path, not on the content it carries along', { skip }, () => {
@@ -884,8 +921,8 @@ test('a pure rename is judged on its new path, not on the content it carries alo
   const named = commit(r, {}, { message: 'rename again' });
   out = guard(r, { from: moved });
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, named)} docs/zebra-project.md (file path): private pattern: zebra-project`), out.err);
-  assert.equal(out.err.split('\n').filter(l => l.includes(short(r, named))).length, 1, out.err);
+  assert.ok(out.err.includes(`${full(r,named)} docs/zebra-project.md (file path): private pattern: zebra-project`), out.err);
+  assert.equal(out.err.split('\n').filter(l => l.includes(full(r,named))).length, 1, out.err);
 });
 
 test('the names of pushed branches and tags are matched against the private patterns', { skip }, () => {
@@ -909,5 +946,326 @@ test('a hit in a file whose name holds a space is reported with its line number'
   const sha = commit(r, { 'my notes.md': `one\nsee ${winPath('/')}\n` });
   const out = guard(r);
   assert.equal(out.status, 1);
-  assert.ok(out.err.includes(`${short(r, sha)} my notes.md:2: path under a user folder`), out.err);
+  assert.ok(out.err.includes(`${full(r,sha)} my notes.md:2: path under a user folder`), out.err);
+});
+
+const home = (...p) => userPath('', 'home', ...p);
+const users = (...p) => userPath('', 'Users', ...p);
+
+test('user folder: paths behind @, escapes, keys, cd and prefixed home trees are refused; aliases and service accounts pass', { skip }, () => {
+  eachWay('app.txt', {
+    passes: [
+      `import Hero from "@${home('components', 'Hero')}"`,
+      'HOME=' + home('runner'),
+      'cd ' + home('node'),
+      `"homepage": "${home('index')}"`,
+      'the ' + home('dashboard') + ' and ' + home('settings') + ' routes',
+      home('appuser', 'app'),
+      home('jovyan', 'work'),
+      home('airflow', 'dags'),
+      home('pptruser', 'Downloads'),
+      home('azureuser', 'x'),
+      '/var' + home('nonroot', 'x'),
+      ['C:', 'Users', 'ContainerAdministrator', 'x'].join('\\'),
+      ['C:', 'Users', 'ContainerUser'].join('\\')
+    ],
+    refused: [
+      'curl -d @' + home('alice', 'payload.json') + ' https://api.example.com',
+      'curl -F "file=@' + users('alice', 'Downloads', 'report.pdf') + '" https://api.example.com',
+      'javac @' + home('alice', 'build', 'args.txt'),
+      'user@' + home('alice', 'x'),
+      '"@' + users('alice', 'secret') + '"',
+      '"@' + userPath('', 'c', 'Users', 'alice') + '"',
+      `"output": "Compiling\\n${home('alice', 'proj', 'src', 'a.c')}:3: warning"`,
+      `"x\\t${users('alice', 'proj', 'a.c')}"`,
+      'HOME=' + home('alice'),
+      `"homedir": "${users('alice')}"`,
+      'cd ' + home('alice') + '/',
+      '/nfs' + home('alice', 'x'),
+      '/var' + home('alice', 'x'),
+      '/export' + home('alice', 'x'),
+      '..' + home('alice', 'x'),
+      users('Alice Smith', 'Documents', 'x'),
+      home('alice', '%s'),
+      home('alice', '<project>')
+    ]
+  }, 'path under a user folder');
+});
+
+test('session ids are refused; any other UUID-shaped id passes unless the local patterns list the shape', { skip }, () => {
+  const id = () => randomUUID();
+  eachWay('app.txt', {
+    passes: [
+      `Project("{${id().toUpperCase()}}") = "App", "App.csproj", "{${id().toUpperCase()}}"`,
+      'const BASE_SERVICE = "' + id() + '";',
+      'id: ' + id(),
+      'session_id=00000000-0000-4000-8000-00000000000a',
+      'transcript 00000000-0000-4000-8000-00000000000b.jsonl'
+    ],
+    refused: [
+      '"session_id": "' + id() + '"',
+      'sessionId=' + id(),
+      'session-id: ' + id(),
+      'SESSION_ID=' + id().toUpperCase(),
+      'resumed session ' + id(),
+      'projects/app/' + id() + '.jsonl'
+    ]
+  }, 'session id');
+
+  const r = repo();
+  const sha = commit(r, { 'app.txt': 'id: ' + id() + '\n' });
+  assert.equal(guard(r).status, 0);
+  writeFileSync(join(r.hooks, 'private-patterns'), '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\n');
+  const out = guard(r);
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${sha} app.txt:1: private pattern: `), out.err);
+});
+
+test('guard-allow exempts matching lines from the built-in rules only', { skip }, () => {
+  const r = repo();
+  writeFileSync(join(r.hooks, 'private-patterns'), 'zebra[- ]?project\n');
+  const fixture = commit(r, { 'test/fixture.txt': `expected: ${home('alice', 'proj')}\nother: ${home('bob', 'proj')}\n` });
+  let out = guard(r);
+  assert.equal(out.status, 1);
+  assert.equal(out.err.split('\n').filter(l => l.includes('path under a user folder')).length, 2, out.err);
+
+  // One line is allowed (the file starts with a byte-order mark and a comment); the other is still refused.
+  writeFileSync(join(r.hooks, 'guard-allow'), '﻿# the fixture of the path test\r\n^expected: ' + home('alice', '') + '\r\n');
+  out = guard(r);
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${fixture} test/fixture.txt:2: path under a user folder`), out.err);
+  assert.ok(!out.err.includes('test/fixture.txt:1:'), out.err);
+
+  writeFileSync(join(r.hooks, 'guard-allow'), '^(expected|other): ' + home('') + '\n');
+  out = guard(r);
+  assert.equal(out.status, 0, out.err);
+
+  // A private pattern on an allowed line is still refused, and only that.
+  const named = commit(r, { 'test/fixture.txt': `expected: ${home('alice', 'ZebraProject')}\n` });
+  out = guard(r, { from: fixture });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${named} test/fixture.txt:1: private pattern: ZebraProject`), out.err);
+  assert.ok(!out.err.includes('path under a user folder'), out.err);
+
+  // A broken allow list refuses the push.
+  writeFileSync(join(r.hooks, 'guard-allow'), 'broken(\n');
+  out = guard(r, { from: fixture });
+  assert.equal(out.status, 1);
+  assert.match(out.err, /guard-allow/);
+});
+
+test('a remote whose URL was changed: its old tracking refs excuse nothing when it has no such branch', { skip }, () => {
+  const r = repo();
+  git(r.dir, ['remote', 'add', 'origin', PUBLIC_URL]);
+  const old = commit(r, { 'old.md': `internal history: ${winPath('/')}\n` });
+  git(r.dir, ['update-ref', 'refs/remotes/origin/main', old]);
+  commit(r, { 'new.md': 'clean\n' });
+
+  // The remote says it has no main, yet this clone has a tracking ref for origin/main.
+  let out = guard(r, { from: ZERO, ref: 'refs/heads/main' });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${old} old.md:1:`), out.err);
+  assert.match(out.err, /tracking refs of origin are not trusted/);
+
+  // A branch the clone has no tracking ref for is new in the ordinary way.
+  out = guard(r, { from: ZERO, ref: 'refs/heads/topic' });
+  assert.equal(out.status, 0, out.err);
+  // And so is an update of a branch the remote does have.
+  assert.equal(guard(r, { from: old, ref: 'refs/heads/main' }).status, 0);
+
+  // A remote listed as public keeps counting.
+  writeFileSync(join(r.hooks, 'public-remotes'), `${PUBLIC_URL}\n`);
+  out = guard(r, { from: ZERO, ref: 'refs/heads/main' });
+  assert.equal(out.status, 0, out.err);
+});
+
+test('replacement refs and grafts do not hide a pushed commit', { skip }, () => {
+  const r = repo();
+  const dirty = commit(r, { 'notes.md': `see ${winPath('/')}\n` });
+  const clean = git(r.dir, ['commit-tree', `${r.base}^{tree}`, '-p', r.base, '-m', 'a clean stand-in']);
+  git(r.dir, ['replace', dirty, clean]);
+  assert.equal(git(r.dir, ['log', '-1', '--format=%s', dirty]), 'a clean stand-in', 'git itself now shows the stand-in');
+  let out = guard(r, { to: dirty });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${dirty} notes.md:1: path under a user folder`), out.err);
+
+  // Without the replacement, a clean commit passes; with a grafts file nothing does.
+  git(r.dir, ['replace', '-d', dirty]);
+  git(r.dir, ['reset', '-q', '--hard', r.base]);
+  commit(r, { 'a.txt': 'fine\n' });
+  assert.equal(guard(r).status, 0);
+  mkdirSync(join(r.dir, '.git', 'info'), { recursive: true });
+  writeFileSync(join(r.dir, '.git', 'info', 'grafts'), `${git(r.dir, ['rev-parse', 'HEAD'])}\n`);
+  out = guard(r);
+  assert.equal(out.status, 1);
+  assert.match(out.err, /grafts file/);
+});
+
+test('a remote whose name starts with the name of the pushed remote excuses nothing', { skip }, () => {
+  const r = repo();
+  git(r.dir, ['remote', 'add', 'origin', PUBLIC_URL]);
+  git(r.dir, ['config', 'remote.origin/priv.url', PRIVATE_URL]);
+  git(r.dir, ['config', 'remote.origin/priv.fetch', '+refs/heads/*:refs/remotes/origin/priv/*']);
+  const inner = commit(r, { 'i.md': `internal: ${winPath('/')}\n` });
+  git(r.dir, ['update-ref', 'refs/remotes/origin/priv/main', inner]);
+  commit(r, { 'new.md': 'clean\n' });
+  let out = guard(r, { from: ZERO });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${inner} i.md:1:`), out.err);
+
+  // The same commit on a tracking ref of origin itself is published there.
+  git(r.dir, ['update-ref', 'refs/remotes/origin/main', inner]);
+  out = guard(r, { from: ZERO });
+  assert.equal(out.status, 0, out.err);
+});
+
+test('many hits: the first twenty of a check are listed, the rest counted, in bounded time', { skip }, () => {
+  const r = repo();
+  const lines = [];
+  for (let i = 0; i < 3000; i++) lines.push(`entry ${i}: ${home('alice', 'data', String(i))}`);
+  const sha = commit(r, { 'list.txt': lines.join('\n') + '\n', 'few.txt': `one ${home('carol', 'x')}\n` });
+  const started = Date.now();
+  const out = guard(r);
+  assert.equal(out.status, 1);
+  assert.ok(Date.now() - started < 30000, `took ${Date.now() - started} ms`);
+  const listed = out.err.split('\n').filter(l => l.includes(': path under a user folder: '));
+  assert.equal(listed.length, 20, out.err);
+  assert.ok(out.err.includes(`${sha} list.txt:1: path under a user folder`), out.err);
+  assert.ok(out.err.includes('... and 2981 more: path under a user folder'), out.err);
+
+  // Twenty or fewer are all listed, with no count.
+  const other = repo();
+  commit(other, { 'list.txt': lines.slice(0, 20).join('\n') + '\n' });
+  const small = guard(other);
+  assert.equal(small.err.split('\n').filter(l => l.includes(': path under a user folder: ')).length, 20, small.err);
+  assert.ok(!small.err.includes('more:'), small.err);
+});
+
+test('a local list saved with a byte-order mark still works; one saved as UTF-16 refuses the push by name', { skip }, () => {
+  const personal = ['Someone', 'mail.example.org'].join('@');
+  const r = repo();
+  writeFileSync(join(r.hooks, 'private-emails'), '﻿@mail\\.example\\.org$\r\n');
+  writeFileSync(join(r.hooks, 'private-patterns'), '﻿zebra[- ]?project\n');
+  const mail = commit(r, { 'a.txt': 'fine\n' }, { extraEnv: { GIT_COMMITTER_EMAIL: personal } });
+  let out = guard(r);
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${mail} committer e-mail matches the local private-emails list: ${personal}`), out.err);
+  const named = commit(r, { 'b.txt': 'the ZebraProject\n' });
+  out = guard(r, { from: mail });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${named} b.txt:1: private pattern: ZebraProject`), out.err);
+
+  // Without the mark the same lists behave the same; a clean commit passes with both.
+  const clean = commit(r, { 'c.txt': 'fine\n' });
+  assert.equal(guard(r, { from: named }).status, 0);
+
+  writeFileSync(join(r.hooks, 'private-patterns'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('zebra-project\r\n', 'utf16le')]));
+  out = guard(r, { from: named });
+  assert.equal(out.status, 1);
+  assert.match(out.err, /private-patterns holds NUL bytes .*save it as UTF-8/);
+  assert.ok(clean);
+});
+
+test('an address in a message trailer is checked against private-emails', { skip }, () => {
+  const personal = ['Someone', 'mail.example.org'].join('@');
+  const r = repo();
+  writeFileSync(join(r.hooks, 'private-emails'), '@mail\\.example\\.org$\n');
+  const sha = commit(r, { 'a.txt': 'fine\n' }, { message: `Fix the thing\n\nSigned-off-by: Someone <${personal}>` });
+  let out = guard(r);
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${sha} (commit message):3 trailer e-mail matches the local private-emails list: ${personal}`), out.err);
+
+  commit(r, { 'b.txt': 'fine\n' }, { message: `Fix another\n\nSigned-off-by: Tester <${NOREPLY}>\nCo-authored-by: Other <other@corp.example.com>` });
+  out = guard(r, { from: sha });
+  assert.equal(out.status, 0, out.err);
+});
+
+test('an output encoding setting does not refuse or hide anything; a delete passes with a broken pattern file', { skip }, () => {
+  const r = repo();
+  git(r.dir, ['config', 'i18n.logOutputEncoding', 'UTF-16']);
+  const clean = commit(r, { 'a.txt': 'fine\n' }, { message: 'a clean change' });
+  let out = guard(r);
+  assert.equal(out.status, 0, out.err);
+  const sha = commit(r, { 'b.txt': 'fine\n' }, { message: `see ${winPath('/')}` });
+  out = guard(r, { from: clean });
+  assert.equal(out.status, 1);
+  assert.ok(out.err.includes(`${sha} (commit message):1: path under a user folder`), out.err);
+
+  writeFileSync(join(r.hooks, 'private-patterns'), 'broken(\n');
+  const del = spawnSync('sh', [GUARD, 'origin', PUBLIC_URL], { cwd: r.dir, env: env(), encoding: 'utf8', input: `(delete) ${ZERO} refs/heads/gone ${r.base}\n` });
+  assert.equal(del.status, 0, del.stderr);
+  assert.equal(guard(r, { from: clean }).status, 1, 'anything else is refused with a broken pattern file');
+});
+
+test('a leftover temporary directory of an earlier run does not refuse the push', { skip }, () => {
+  const r = repo();
+  commit(r, { 'a.txt': 'fine\n' });
+  const leftovers = [];
+  for (let pid = 1; pid <= 3; pid++) leftovers.push(join(SCRATCH, `undertow-push-guard.${pid}`));
+  for (const d of leftovers) mkdirSync(d);
+  try {
+    const out = guard(r);
+    assert.equal(out.status, 0, out.err);
+    assert.equal(readdirSync(SCRATCH).length, leftovers.length, 'its own directory is removed, the others are left alone');
+  } finally {
+    for (const d of leftovers) rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test('a pre-push hook that was there before is run after the guard, with the same arguments and input', { skip }, () => {
+  const r = repo();
+  const seen = join(r.hooks, 'earlier.seen').replace(/\\/g, '/');
+  writeFileSync(join(r.hooks, 'pre-push.before-guard'), [
+    '#!/bin/sh',
+    `{ printf '%s|%s\\n' "$1" "$2"; cat; } > "${seen}"`,
+    'exit "${EARLIER_STATUS:-0}"',
+    ''
+  ].join('\n'), { mode: 0o755 });
+  const tip = commit(r, { 'a.txt': 'fine\n' });
+  const input = `refs/heads/work ${tip} refs/heads/work ${r.base}\n`;
+
+  let out = guard(r);
+  assert.equal(out.status, 0, out.err);
+  assert.equal(readFileSync(seen, 'utf8'), `origin|${PUBLIC_URL}\n${input}`);
+
+  // When the earlier hook fails, the push fails with its status.
+  out = guard(r, { extraEnv: { EARLIER_STATUS: '3' } });
+  assert.equal(out.status, 3);
+  assert.match(out.err, /earlier pre-push hook .* failed/);
+
+  // It also runs for a push the guard does not check, and for a delete.
+  rmSync(seen);
+  writeFileSync(join(r.hooks, 'private-remotes'), `${PRIVATE_URL}\n`);
+  assert.equal(guard(r, { remote: 'vault', url: PRIVATE_URL }).status, 0);
+  assert.equal(readFileSync(seen, 'utf8'), `vault|${PRIVATE_URL}\n${input}`);
+
+  // A push the guard refuses never reaches it.
+  rmSync(seen);
+  commit(r, { 'notes.md': `see ${winPath('/')}\n` });
+  out = guard(r);
+  assert.equal(out.status, 1);
+  assert.ok(!existsSync(seen), 'the earlier hook did not run');
+});
+
+test('install-hooks.sh chains an earlier hook and refuses to overwrite a kept one', { skip }, () => {
+  const r = repo();
+  mkdirSync(join(r.dir, 'scripts'));
+  for (const f of ['pre-push-guard.sh', 'install-hooks.sh']) copyFileSync(join(SCRIPTS, f), join(r.dir, 'scripts', f));
+  commit(r, {}, { message: 'add the scripts' });
+  const seen = join(r.hooks, 'earlier.seen').replace(/\\/g, '/');
+  writeFileSync(join(r.hooks, 'pre-push'), `#!/bin/sh\ncat > "${seen}"\n`, { mode: 0o755 });
+  assert.equal(spawnSync('sh', ['scripts/install-hooks.sh'], { cwd: r.dir, env: env() }).status, 0);
+
+  const bare = tempDir('remote');
+  git(bare, ['init', '-q', '--bare']);
+  git(r.dir, ['remote', 'add', 'origin', bare]);
+  const push = spawnSync('git', ['push', '-q', 'origin', 'HEAD:refs/heads/work'], { cwd: r.dir, env: env(), encoding: 'utf8' });
+  assert.equal(push.status, 0, push.stderr);
+  assert.match(readFileSync(seen, 'utf8'), /^HEAD [0-9a-f]{40} refs\/heads\/work 0{40}\n$/);
+
+  // A second foreign hook cannot silently replace the one that was kept.
+  writeFileSync(join(r.hooks, 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const again = spawnSync('sh', ['scripts/install-hooks.sh'], { cwd: r.dir, env: env(), encoding: 'utf8' });
+  assert.notEqual(again.status, 0);
+  assert.match(again.stderr, /already exists/);
 });

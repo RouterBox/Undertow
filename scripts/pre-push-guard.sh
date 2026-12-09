@@ -2,29 +2,32 @@
 # undertow-pre-push-guard
 #
 # Refuses a push whose new commits, annotated tags or ref names carry content
-# that should not be published: paths under a user folder, UUID-shaped ids,
-# session links, secret shapes, and whatever this clone lists in its local,
-# untracked files (paths, patterns, e-mail addresses). Nothing in this script
-# is specific to one person, organisation or host; that belongs in the local
-# files. See docs/PUSH_GUARD.md. Install with: sh scripts/install-hooks.sh
+# that should not be published: paths under a user folder, session ids and
+# links, secret shapes, and whatever this clone lists in its local, untracked
+# files (paths, patterns, e-mail addresses). Nothing in this script is specific
+# to one person, organisation or host; that belongs in the local files.
+# See docs/PUSH_GUARD.md. Install with: sh scripts/install-hooks.sh
 #
 # git runs it as: pre-push <remote name> <remote url>, with one line per pushed
 # ref on stdin: <local ref> <local sha> <remote ref> <remote sha>.
 #
-# It fails closed: when a git or grep command fails, the push is refused.
-# Needs only git, grep, sed, sort, tr and the shell.
+# It fails closed: when a git, grep, sed or awk command fails, the push is
+# refused. Needs git, grep, sed, awk, sort, tr, cat, mkdir, rm and the shell.
 #
 # Every git command below names the output it wants, so that the reader's own
 # git configuration (log.showSignature, log.showRoot, diff.external, colours,
-# prefixes, rename detection) cannot change what is read.
+# prefixes, rename detection, output encoding) cannot change what is read.
+# Replacement refs are switched off and a grafts file is refused, so the
+# commits read are the commits pushed.
 
 LC_ALL=C
 export LC_ALL
+GIT_NO_REPLACE_OBJECTS=1
+export GIT_NO_REPLACE_OBJECTS
 umask 077
 
 remote_name=${1:-}
 remote_url=${2:-$remote_name}
-zero=0000000000000000000000000000000000000000
 tab=$(printf '\t')
 nl='
 '
@@ -36,21 +39,46 @@ refuse() {
   exit 1
 }
 
-tmp=${TMPDIR:-/tmp}/undertow-push-guard.$$
-trap 'rm -rf "$tmp"' EXIT
-# A signal ends the script through the EXIT trap, in every shell.
+# A directory of its own, with a name that a leftover of an earlier run cannot
+# have. A signal ends the script through the EXIT trap, in every shell.
+tmp=
+trap '[ -n "$tmp" ] && rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-mkdir "$tmp" 2>/dev/null || { tmp=; refuse 'cannot create a temporary directory'; }
+rnd=$(awk 'BEGIN { srand(); printf "%d", rand() * 1000000000 }') || refuse 'awk failed'
+dir=${TMPDIR:-/tmp}/undertow-push-guard.$$.$rnd
+mkdir "$dir" 2>/dev/null || refuse "cannot create the temporary directory $dir (remove it if it is a leftover)"
+tmp=$dir
 
 common=$(git rev-parse --git-common-dir 2>/dev/null) || refuse 'not inside a git repository'
 hooks=$common/hooks
 
-# Local, untracked lists. A missing file is an empty list. Comment lines (#),
-# blank lines and trailing whitespace (CR included) are dropped.
+cat > "$tmp/refs" || refuse "cannot write to $tmp (is the disk full?)"
+
+# pass: the guard has nothing against this push. A pre-push hook that was
+# there before the guard was installed (kept as pre-push.before-guard) is run
+# now, with the same arguments and the same input, and decides the rest.
+pass() {
+  if [ -x "$hooks/pre-push.before-guard" ]; then
+    "$hooks/pre-push.before-guard" "$@" < "$tmp/refs"
+    status=$?
+    if [ "$status" -ne 0 ]; then
+      say "the earlier pre-push hook ($hooks/pre-push.before-guard) failed"
+      exit "$status"
+    fi
+  fi
+  exit 0
+}
+
+# Local, untracked lists. A missing file is an empty list. A leading byte-order
+# mark, comment lines (#), blank lines and trailing whitespace (CR included)
+# are dropped. A file with NUL bytes (UTF-16) cannot be read as patterns.
+bom=$(printf '\357\273\277')
 load_list() {
   if [ -f "$hooks/$1" ]; then
-    sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*#/d' -e '/^$/d' "$hooks/$1" > "$tmp/$1" \
-      || refuse "cannot read the local file $1"
+    [ -z "$(tr -cd '\000' < "$hooks/$1" | tr '\000' x)" ] \
+      || refuse "the local file $hooks/$1 holds NUL bytes (is it saved as UTF-16?); save it as UTF-8"
+    sed -e "1s/^$bom//" -e 's/[[:space:]]*$//' -e '/^[[:space:]]*#/d' -e '/^$/d' "$hooks/$1" > "$tmp/$1" \
+      || refuse "cannot read the local file $hooks/$1"
   else
     : > "$tmp/$1"
   fi
@@ -60,12 +88,39 @@ load_list public-remotes
 load_list private-paths
 load_list private-patterns
 load_list private-emails
+load_list guard-allow
 
 # A remote is private only when its URL is listed, exactly, in private-remotes.
 # Every other push is checked, whatever the remote is called.
 if [ -s "$tmp/private-remotes" ] && grep -q -F -x -e "$remote_url" "$tmp/private-remotes"; then
-  exit 0
+  pass "$@"
 fi
+
+# A grafts file changes which commits git walks. It is not read here at all.
+[ -s "$common/info/grafts" ] \
+  && refuse "this repository has a grafts file ($common/info/grafts); convert it with git replace --convert-graft-file"
+
+# --- What is pushed ---------------------------------------------------------
+
+# pushes: one line per ref that is created or updated (a deleted ref publishes
+# nothing). refrecords: one line per pushed ref name, <where it is><TAB><name>.
+: > "$tmp/pushes"
+: > "$tmp/refrecords"
+: > "$tmp/tags.raw"
+while read -r lref lsha rref rsha <&3; do
+  [ -n "$lsha" ] || continue
+  case $lsha in *[!0]*) ;; *) continue ;; esac
+  printf '%s %s %s %s\n' "$lref" "$lsha" "$rref" "$rsha" >> "$tmp/pushes" || refuse "cannot write to $tmp"
+  printf '%s (ref name)%s%s\n' "$rref" "$tab" "$rref" >> "$tmp/refrecords" || refuse "cannot write to $tmp"
+  # An annotated tag is an object of its own, with its own message. Follow a
+  # tag of a tag down to what it finally names.
+  obj=$lsha
+  while [ "$(git cat-file -t "$obj" 2>/dev/null)" = tag ]; do
+    printf '%s\n' "$obj" >> "$tmp/tags.raw" || refuse "cannot write to $tmp"
+    obj=$(git cat-file tag "$obj" 2>/dev/null | sed -n '1s/^object //p')
+  done
+done 3< "$tmp/refs"
+[ -s "$tmp/pushes" ] || pass "$@"
 
 # --- Which commits are new to the remote -----------------------------------
 
@@ -81,270 +136,265 @@ fi
 #     it is pushed to by a URL that is this remote's push URL as git itself
 #     resolves it (insteadOf and pushInsteadOf rewriting included). A remote
 #     with an explicit pushurl, or with several push URLs, is left out: its
-#     tracking refs may describe a repository other than the one pushed to;
+#     tracking refs may describe a repository other than the one pushed to.
+#     It is also left out when the remote says a pushed branch does not exist
+#     while this clone has a tracking ref for it: then the tracking refs
+#     describe some other repository (the remote's URL was changed), or are
+#     out of date;
 #   - or its fetch URL is listed in the local public-remotes file: what such a
 #     remote has is taken as published, for a push to any remote.
 # A commit that only some other remote has is new to this one. The tracking
 # refs are trusted as the record of what a remote has; see docs/PUSH_GUARD.md.
-remotes=$(git remote) || refuse 'git remote failed'
-exclude=
-for r in $remotes; do
-  counts=0
+git remote > "$tmp/remotes" || refuse 'git remote failed'
+: > "$tmp/counted"
+while read -r r <&3; do
   push_urls=$(git remote get-url --push --all "$r" 2>/dev/null) || refuse "cannot read the URL of remote $r"
+  same=0
   case $push_urls in
     *"$nl"*) ;;
     *)
       if [ -z "$(git config --get-all "remote.$r.pushurl" 2>/dev/null)" ]; then
-        if [ "$r" = "$remote_name" ] || [ "$push_urls" = "$remote_url" ]; then counts=1; fi
+        if [ "$r" = "$remote_name" ] || [ "$push_urls" = "$remote_url" ]; then same=1; fi
       fi ;;
   esac
-  if [ "$counts" = 0 ] && [ -s "$tmp/public-remotes" ]; then
+  if [ "$same" = 1 ]; then
+    while read -r lref lsha rref rsha <&4; do
+      case $rsha in *[!0]*) continue ;; esac
+      case $rref in refs/heads/*) ;; *) continue ;; esac
+      if git rev-parse -q --verify "refs/remotes/$r/${rref#refs/heads/}" > /dev/null 2>&1; then
+        say "$r has no ${rref#refs/heads/}, but this clone has a tracking ref for it: the tracking refs of $r are not trusted for this push (git fetch --prune $r brings them up to date)"
+        same=0
+        break
+      fi
+    done 4< "$tmp/pushes"
+  fi
+  if [ "$same" = 0 ] && [ -s "$tmp/public-remotes" ]; then
     fetch_url=$(git remote get-url "$r" 2>/dev/null) || refuse "cannot read the URL of remote $r"
-    grep -q -F -x -e "$fetch_url" "$tmp/public-remotes" && counts=1
+    grep -q -F -x -e "$fetch_url" "$tmp/public-remotes" && same=1
   fi
-  [ "$counts" = 1 ] && exclude="$exclude --remotes=$r"
-done
+  if [ "$same" = 1 ]; then
+    printf '%s\n' "$r" >> "$tmp/counted" || refuse "cannot write to $tmp"
+  fi
+done 3< "$tmp/remotes"
 
-# refrecords: one line per pushed ref name, <where it is><TAB><name>.
+# exclude: "^<sha>" for every tracking ref of a remote that counts. A tracking
+# ref belongs to the remote with the longest name that fits, so with remotes
+# "a" and "a/b", refs/remotes/a/b/main belongs to "a/b" only.
+git for-each-ref --format='%(objectname) %(refname)' refs/remotes > "$tmp/remote-refs" \
+  || refuse 'cannot list the remote-tracking refs'
+awk '
+  mode == 1 { remote[$0] = 1; next }
+  mode == 2 { counted[$0] = 1; next }
+  {
+    ref = substr($2, 14)                       # after "refs/remotes/"
+    best = ""
+    for (r in remote) if (index(ref, r "/") == 1 && length(r) > length(best)) best = r
+    if (best in counted) print "^" $1
+  }
+' mode=1 "$tmp/remotes" mode=2 "$tmp/counted" mode=3 "$tmp/remote-refs" > "$tmp/exclude" \
+  || refuse 'cannot list the remote-tracking refs'
+
 : > "$tmp/commits.raw"
-: > "$tmp/tags.raw"
-: > "$tmp/refrecords"
-cat > "$tmp/refs" || refuse 'cannot read the list of pushed refs'
 while read -r lref lsha rref rsha <&3; do
-  [ -n "$lsha" ] || continue
-  [ "$lsha" = "$zero" ] && continue          # a deleted ref publishes nothing
-  printf '%s (ref name)%s%s\n' "$rref" "$tab" "$rref" >> "$tmp/refrecords"
-  # An annotated tag is an object of its own, with its own message. Follow a
-  # tag of a tag down to what it finally names.
-  obj=$lsha
-  while [ "$(git cat-file -t "$obj" 2>/dev/null)" = tag ]; do
-    printf '%s\n' "$obj" >> "$tmp/tags.raw"
-    obj=$(git cat-file tag "$obj" 2>/dev/null | sed -n '1s/^object //p')
-  done
-  if [ "$rsha" = "$zero" ]; then
-    # shellcheck disable=SC2086
-    git rev-list "$lsha" --not $exclude >> "$tmp/commits.raw" 2>/dev/null \
-      || refuse "cannot list the commits of $lref"
+  printf '%s\n' "$lsha" > "$tmp/revs" || refuse "cannot write to $tmp"
+  case $rsha in
+    *[!0]*)
+      # The remote's commit has to be here to be excluded; never guess without it.
+      git cat-file -e "$rsha^{commit}" 2>/dev/null \
+        || refuse "cannot list the commits of $lref since the remote's $rsha (fetch first?)"
+      printf '^%s\n' "$rsha" >> "$tmp/revs" || refuse "cannot write to $tmp" ;;
+  esac
+  cat "$tmp/exclude" >> "$tmp/revs" || refuse "cannot write to $tmp"
+  git rev-list --stdin < "$tmp/revs" >> "$tmp/commits.raw" 2>/dev/null \
+    || refuse "cannot list the commits of $lref"
+done 3< "$tmp/pushes"
+sort -u "$tmp/commits.raw" > "$tmp/commits.all" || refuse 'sort failed'
+sort -u "$tmp/tags.raw" > "$tmp/tags.all" || refuse 'sort failed'
+
+# The reviewed exception: commits and tag objects named by their full hash.
+printf '%s\n' "${UNDERTOW_GUARD_ALLOW:-}" | tr ',' '\n' | sed -e 's/[[:space:]]//g' -e '/^$/d' > "$tmp/allow" \
+  || refuse 'cannot read UNDERTOW_GUARD_ALLOW'
+for kind in commits tags; do
+  if [ -s "$tmp/allow" ]; then
+    grep -v -x -F -f "$tmp/allow" "$tmp/$kind.all" > "$tmp/$kind"
+    [ $? -gt 1 ] && refuse 'grep failed'
+    grep -x -F -f "$tmp/allow" "$tmp/$kind.all" > "$tmp/skipped"
+    [ $? -gt 1 ] && refuse 'grep failed'
+    while read -r sha <&3; do
+      case $kind in
+        commits) say "commit $sha not checked: listed in UNDERTOW_GUARD_ALLOW" ;;
+        tags) say "tag object $sha not checked: listed in UNDERTOW_GUARD_ALLOW" ;;
+      esac
+    done 3< "$tmp/skipped"
   else
-    # The remote's commit has to be here to be excluded; never guess without it.
-    git cat-file -e "$rsha^{commit}" 2>/dev/null \
-      || refuse "cannot list the commits of $lref since the remote's $rsha (fetch first?)"
-    # shellcheck disable=SC2086
-    git rev-list "$lsha" --not "$rsha" $exclude >> "$tmp/commits.raw" 2>/dev/null \
-      || refuse "cannot list the commits of $lref since the remote's $rsha (fetch first?)"
+    cat "$tmp/$kind.all" > "$tmp/$kind" || refuse "cannot write to $tmp"
   fi
-done 3< "$tmp/refs"
-sort -u "$tmp/commits.raw" > "$tmp/commits" || refuse 'sort failed'
-sort -u "$tmp/tags.raw" > "$tmp/tags" || refuse 'sort failed'
+done
 
 # --- Collect what each commit adds -----------------------------------------
 
 # records: one line per piece of text to search,
 #   <where it is><TAB><text>
 # for every added line, commit or tag message line, changed file path and line
-# of a changed binary file. hits: one line per problem found, ready to print.
+# of a changed binary file. emails: the same for every address to check.
+# hits: one line per problem found, ready to print.
 : > "$tmp/records"
+: > "$tmp/emails"
 : > "$tmp/hits"
-allow=",$(printf '%s' "${UNDERTOW_GUARD_ALLOW:-}" | sed 's/[[:space:]]//g'),"
-
-# check_email <short hash or tag> <author|committer|tagger> <address>
-# The address is refused when it matches a line of the local private-emails
-# file (extended regular expressions, matched without regard to case). Without
-# that file no address is refused.
-check_email() {
-  [ -s "$tmp/private-emails" ] || return 0
-  printf '%s\n' "$3" | grep -q -i -E -f "$tmp/private-emails"
-  case $? in
-    0) printf '  %s %s e-mail matches the local private-emails list: %s\n' "$1" "$2" "$3" >> "$tmp/hits" ;;
-    1) ;;
-    *) refuse 'the e-mail check failed (is every line of private-emails a valid extended regular expression?)' ;;
-  esac
-}
 
 # Annotated tags: the tagger e-mail and the message.
 while read -r tag <&3; do
-  case $allow in
-    *",$tag,"*)
-      say "tag object $tag not checked: listed in UNDERTOW_GUARD_ALLOW"
-      continue ;;
-  esac
   git cat-file tag "$tag" > "$tmp/meta" 2>/dev/null || refuse "cannot read tag object $tag"
-  n=0
-  tagname=$tag
-  while IFS= read -r line || [ -n "$line" ]; do
-    if [ "$n" -gt 0 ]; then
-      printf 'tag %s (tag message):%s%s%s\n' "$tagname" "$n" "$tab" "$line" >> "$tmp/records"
-      n=$((n + 1))
-      continue
-    fi
-    case $line in
-      '') n=1 ;;
-      'tag '*) tagname=${line#tag } ;;
-      'tagger '*'<'*'>'*)
-        addr=${line#*<}
-        check_email "tag $tagname" tagger "${addr%%>*}" ;;
-    esac
-  done < "$tmp/meta"
+  awk -v tab="$tab" '
+    body { print "tag " name " (tag message):" ++n tab $0; next }
+    $0 == "" { body = 1; next }
+    /^tag / { name = substr($0, 5); next }
+    /^tagger .*<.*>/ {
+      a = $0; sub(/^[^<]*</, "", a); sub(/>.*$/, "", a)
+      print "tag " name " tagger e-mail" tab a > "/dev/stderr"
+    }
+  ' "$tmp/meta" >> "$tmp/records" 2>> "$tmp/emails" || refuse "cannot read tag object $tag"
 done 3< "$tmp/tags"
 
-# The fields of a commit are read after this line, so anything git prints
-# ahead of them is skipped.
-mark=undertow-guard-commit-fields
+# The commits are read in a few git calls for all of them. In each output a
+# commit starts at a line "<mark> <full hash>"; the mark cannot be guessed, so
+# no file name or message line passes for one. Each reader counts the commits
+# it saw and fails when one is missing.
+mark=undertow-guard-$$-$rnd
+count=$(grep -c . "$tmp/commits")
+[ -n "$count" ] || refuse 'grep failed'
 
-while read -r commit <&3; do
-  case $allow in
-    *",$commit,"*)
-      say "commit $commit not checked: listed in UNDERTOW_GUARD_ALLOW"
-      continue ;;
-  esac
+if [ "$count" -gt 0 ]; then
+  # Identity and message: author e-mail, committer e-mail, then the message.
+  # An address in a trailer of the message (Signed-off-by: and the like) is
+  # checked like the author's.
+  git log --no-walk=unsorted --stdin --no-show-signature --no-color --no-notes --no-patch \
+      --encoding=UTF-8 --format="$mark %H%n%ae%n%ce%n%B" < "$tmp/commits" > "$tmp/meta" 2>/dev/null \
+    || refuse 'cannot read the pushed commits'
+  awk -v tab="$tab" -v mark="$mark " -v expect="$count" '
+    index($0, mark) == 1 { h = substr($0, length(mark) + 1); n = 0; seen++; next }
+    h == "" { next }
+    { n++ }
+    n == 1 { print h " author e-mail" tab $0 > "/dev/stderr"; next }
+    n == 2 { print h " committer e-mail" tab $0 > "/dev/stderr"; next }
+    {
+      print h " (commit message):" (n - 2) tab $0
+      if ($0 ~ /^[A-Za-z][A-Za-z0-9-]*:.*<[^<>@ ]+@[^<>@ ]+>/) {
+        a = $0; sub(/^.*</, "", a); sub(/>.*$/, "", a)
+        print h " (commit message):" (n - 2) " trailer e-mail" tab a > "/dev/stderr"
+      }
+    }
+    END { if (seen != expect) exit 3 }
+  ' "$tmp/meta" >> "$tmp/records" 2>> "$tmp/emails" || refuse 'cannot read the pushed commits'
 
-  git log -1 --no-show-signature --no-color --no-notes --no-patch \
-      --format="$mark%n%h%n%ae%n%ce%n%P%n%B" "$commit" > "$tmp/meta" 2>/dev/null \
-    || refuse "cannot read commit $commit"
-  # An exact rename (-M100%) is shown as a rename with no content, so a file
-  # that only moved is not read again; its new path is still searched below.
-  git -c core.quotePath=false diff-tree --no-commit-id --root -p --cc -U0 \
-      --inter-hunk-context=0 --no-color --no-ext-diff --no-textconv -M100% \
-      --submodule=short --src-prefix=a/ --dst-prefix=b/ "$commit" > "$tmp/diff" 2>/dev/null \
-    || refuse "cannot read the diff of commit $commit"
-  git -c core.quotePath=false diff-tree --no-commit-id --name-only -r -m --root \
-      --no-renames --diff-filter=d "$commit" > "$tmp/names" 2>/dev/null \
-    || refuse "cannot list the files of commit $commit"
-
-  # Identity and message. Lines after the mark: short hash, author e-mail,
-  # committer e-mail, parents, then the message.
-  n=-1
-  short=
-  parents=1
-  while IFS= read -r line; do
-    if [ "$n" -lt 0 ]; then
-      [ "$line" = "$mark" ] && n=0
-      continue
-    fi
-    n=$((n + 1))
-    case $n in
-      1) short=$line ;;
-      2) check_email "$short" author "$line" ;;
-      3) check_email "$short" committer "$line" ;;
-      4)
-        # shellcheck disable=SC2086
-        set -- $line
-        [ $# -gt 1 ] && parents=$# ;;
-      *) printf '%s (commit message):%s%s%s\n' "$short" "$((n - 4))" "$tab" "$line" >> "$tmp/records" ;;
-    esac
-  done < "$tmp/meta"
-  [ -n "$short" ] || refuse "cannot read commit $commit"
+  # Changed paths, binary files included. names.all: every path that differs
+  # from any parent, for the private-paths list. names: for a merge, only the
+  # paths that differ from all its parents; these are the ones searched, like
+  # the lines of a merge below. A commit that only deletes a path is fine.
+  names_awk='
+    index($0, mark) == 1 { h = substr($0, length(mark) + 1); if (!(h in got)) { got[h] = 1; seen++ }; next }
+    $0 == "" || h == "" { next }
+    !((h, $0) in did) { did[h, $0] = 1; print h tab $0 }
+    END { if (seen != expect) exit 3 }
+  '
+  git -c core.quotePath=false diff-tree --stdin --always --encoding=UTF-8 --format="$mark %H" \
+      --name-only -r -m --root --no-renames --diff-filter=d < "$tmp/commits" > "$tmp/out" 2>/dev/null \
+    || refuse 'cannot list the files of the pushed commits'
+  awk -v tab="$tab" -v mark="$mark " -v expect="$count" "$names_awk" "$tmp/out" > "$tmp/names.all" \
+    || refuse 'cannot list the files of the pushed commits'
+  git -c core.quotePath=false diff-tree --stdin --always --encoding=UTF-8 --format="$mark %H" \
+      --name-only -r -c --root --no-renames --diff-filter=d < "$tmp/commits" > "$tmp/out" 2>/dev/null \
+    || refuse 'cannot list the files of the pushed commits'
+  awk -v tab="$tab" -v mark="$mark " -v expect="$count" "$names_awk" "$tmp/out" > "$tmp/names" \
+    || refuse 'cannot list the files of the pushed commits'
+  awk -v tab="$tab" '{ i = index($0, tab); p = substr($0, i + 1); print substr($0, 1, i - 1) " " p " (file path)" tab p }' \
+    "$tmp/names" >> "$tmp/records" || refuse "cannot write to $tmp"
 
   # Private paths: a line is an exact path, or a directory when it ends in "/".
-  # A commit that only deletes the path is fine (--diff-filter=d above).
   if [ -s "$tmp/private-paths" ]; then
-    while IFS= read -r path; do
-      while IFS= read -r rule; do
-        case $rule in
-          */) case $path in "$rule"*) printf '  %s private path: %s\n' "$short" "$path" >> "$tmp/hits" ;; esac ;;
-          *) [ "$path" = "$rule" ] && printf '  %s private path: %s\n' "$short" "$path" >> "$tmp/hits" ;;
-        esac
-      done < "$tmp/private-paths"
-    done < "$tmp/names"
+    awk -v tab="$tab" '
+      mode == 1 { rule[++rules] = $0; next }
+      {
+        i = index($0, tab); p = substr($0, i + 1)
+        for (k = 1; k <= rules; k++) {
+          r = rule[k]
+          if (p == r || (substr(r, length(r)) == "/" && index(p, r) == 1)) {
+            print "  " substr($0, 1, i - 1) " private path: " p
+            break
+          }
+        }
+      }
+    ' mode=1 "$tmp/private-paths" mode=2 "$tmp/names.all" >> "$tmp/hits" || refuse 'the private-paths check failed'
   fi
-
-  # File paths, binary files included. A merge is searched for the paths that
-  # differ from all its parents, like its lines below.
-  own=$tmp/names
-  if [ "$parents" -gt 1 ]; then
-    own=$tmp/names.own
-    git -c core.quotePath=false diff-tree --no-commit-id --name-only -r -c \
-        --no-renames --diff-filter=d "$commit" > "$own" 2>/dev/null \
-      || refuse "cannot list the files of commit $commit"
-  fi
-  while IFS= read -r path; do
-    printf '%s %s (file path)%s%s\n' "$short" "$path" "$tab" "$path" >> "$tmp/records"
-  done < "$own"
 
   # Added lines. With -U0 a diff holds file headers, hunk headers and changed
-  # lines. Each changed line starts with one marker column per parent (one for
-  # an ordinary commit; a merge shows only what differs from all its parents).
-  # A line is added when its markers hold a "+" and no "-". Only the first
-  # characters of a line are looked at, so a very long line costs no more than
-  # its length.
-  file=
-  ln=0
-  header=1
-  binary=0
-  while IFS= read -r line; do
-    case $line in
-      'diff --git '*|'diff --cc '*|'diff --combined '*) header=1; file=; continue ;;
-      '@@'*)
-        header=0
-        ln=${line#*+}
-        ln=${ln%% *}
-        ln=${ln%%,*}
-        case $ln in ''|*[!0-9]*) refuse "cannot parse the diff of commit $commit" ;; esac
-        continue ;;
-    esac
-    if [ "$header" = 1 ]; then
-      case $line in
-        # git ends the name with a tab when it holds a space, and quotes it
-        # when it holds a quote, a backslash or a control character.
-        '+++ b/'*) file=${line#+++ b/}; file=${file%"$tab"} ;;
-        '+++ "b/'*) file=${line#+++ \"b/}; file=${file%\"} ;;
-        'Binary files '*) binary=1 ;;
-      esac
-      continue
-    fi
-    case $line in '\'*) continue ;; esac       # "\ No newline at end of file"
-    if [ "$parents" = 1 ]; then
-      case $line in
-        '+'*)
-          printf '%s %s:%s%s%s\n' "$short" "$file" "$ln" "$tab" "${line#?}"
-          ln=$((ln + 1)) ;;
-        '-'*) ;;
-        *) ln=$((ln + 1)) ;;
-      esac
-      continue
-    fi
-    rest=$line
-    plus=0
-    minus=0
-    i=0
-    while [ "$i" -lt "$parents" ]; do
-      case $rest in
-        '+'*) plus=1 ;;
-        '-'*) minus=1 ;;
-      esac
-      rest=${rest#?}
-      i=$((i + 1))
-    done
-    if [ "$minus" = 1 ]; then
-      :
-    elif [ "$plus" = 1 ]; then
-      printf '%s %s:%s%s%s\n' "$short" "$file" "$ln" "$tab" "$rest"
-      ln=$((ln + 1))
-    else
-      ln=$((ln + 1))
-    fi
-  done < "$tmp/diff" >> "$tmp/records"
+  # lines. A hunk header has one "@" more than the commit has parents, and each
+  # changed line starts with one marker column per parent (one for an ordinary
+  # commit; a merge shows only what differs from all its parents). A line is
+  # added when its markers hold a "+" and no "-". An exact rename (-M100%) is
+  # shown as a rename with no content, so a file that only moved is not read
+  # again; its new path is searched above. Commits with a file that git does
+  # not diff as text are listed in bincommits.
+  git -c core.quotePath=false diff-tree --stdin --always --encoding=UTF-8 --format="$mark %H" \
+      --root -p --cc -U0 --inter-hunk-context=0 --no-color --no-ext-diff --no-textconv -M100% \
+      --submodule=short --src-prefix=a/ --dst-prefix=b/ < "$tmp/commits" > "$tmp/out" 2>/dev/null \
+    || refuse 'cannot read the diffs of the pushed commits'
+  awk -v tab="$tab" -v mark="$mark " -v expect="$count" '
+    # A changed line starts with a marker column, so it never starts with the mark.
+    index($0, mark) == 1 { h = substr($0, length(mark) + 1); header = 1; file = ""; seen++; next }
+    /^diff --(git|cc|combined) / { header = 1; file = ""; next }
+    /^@@/ {
+      header = 0
+      np = 0
+      while (substr($0, np + 1, 1) == "@") np++
+      np--
+      s = $0
+      sub(/^@+ [^+]*\+/, "", s)
+      if (np < 1 || s !~ /^[0-9]/) exit 4
+      ln = s + 0
+      next
+    }
+    header {
+      # git ends the name with a tab when it holds a space, and quotes it
+      # when it holds a quote, a backslash or a control character.
+      if (index($0, "+++ b/") == 1) { file = substr($0, 7); sub(/\t$/, "", file) }
+      else if (index($0, "+++ \"b/") == 1) { file = substr($0, 8); sub(/"$/, "", file) }
+      else if (index($0, "Binary files ") == 1) print h > "/dev/stderr"
+      next
+    }
+    {
+      m = substr($0, 1, np)
+      if (substr(m, 1, 1) == "\\") next          # "\ No newline at end of file"
+      if (index(m, "-")) next
+      if (index(m, "+")) print h " " file ":" ln tab substr($0, np + 1)
+      ln++
+    }
+    BEGIN { header = 1 }
+    END { if (seen != expect) exit 3 }
+  ' "$tmp/out" >> "$tmp/records" 2> "$tmp/bincommits" || refuse 'cannot read the diffs of the pushed commits'
 
   # Files git does not diff as text (binary content, UTF-16 text, files with
   # the -diff attribute) have no added lines above. Their whole new content is
   # searched instead, with NUL bytes dropped so that UTF-16 text reads as text.
-  if [ "$binary" = 1 ]; then
-    git -c core.quotePath=false diff-tree --no-commit-id --numstat -r -c --root \
-        -M100% --diff-filter=d "$commit" > "$tmp/numstat" 2>/dev/null \
-      || refuse "cannot list the binary files of commit $commit"
-    sed -n "s/^-$tab-$tab//p" "$tmp/numstat" > "$tmp/binary.all" || refuse 'sed failed'
-    grep -F -x -f "$own" "$tmp/binary.all" > "$tmp/binary"
-    [ $? -gt 1 ] && refuse "cannot list the binary files of commit $commit"
-    while IFS= read -r path <&4; do
-      git cat-file blob "$commit:$path" > "$tmp/blob.raw" 2>/dev/null \
+  if [ -s "$tmp/bincommits" ]; then
+    git -c core.quotePath=false diff-tree --stdin --always --encoding=UTF-8 --format="$mark %H" \
+        --numstat -r -c --root -M100% --diff-filter=d < "$tmp/commits" > "$tmp/out" 2>/dev/null \
+      || refuse 'cannot list the binary files of the pushed commits'
+    awk -v tab="$tab" -v mark="$mark " '
+      index($0, mark) == 1 { h = substr($0, length(mark) + 1); next }
+      index($0, "-" tab "-" tab) == 1 && h != "" { print h tab substr($0, 5) }
+    ' "$tmp/out" > "$tmp/binary.all" || refuse 'cannot list the binary files of the pushed commits'
+    grep -F -x -f "$tmp/names" "$tmp/binary.all" > "$tmp/binary"
+    [ $? -gt 1 ] && refuse 'cannot list the binary files of the pushed commits'
+    while IFS=$tab read -r commit path <&3; do
+      git cat-file blob "$commit:$path" > "$tmp/blob" 2>/dev/null \
         || refuse "cannot read the binary file $path of commit $commit"
-      tr -d '\000' < "$tmp/blob.raw" > "$tmp/blob" || refuse 'tr failed'
-      while IFS= read -r line || [ -n "$line" ]; do
-        printf '%s %s (binary file)%s%s\n' "$short" "$path" "$tab" "$line"
-      done < "$tmp/blob" >> "$tmp/records"
-    done 4< "$tmp/binary"
+      tr -d '\000' < "$tmp/blob" | WHERE="$commit $path (binary file)" awk -v tab="$tab" \
+        '{ print ENVIRON["WHERE"] tab $0 }' >> "$tmp/records" \
+        || refuse "cannot read the binary file $path of commit $commit"
+    done 3< "$tmp/binary"
   fi
-done 3< "$tmp/commits"
+fi
 
 # --- Search what was collected ---------------------------------------------
 
@@ -355,19 +405,35 @@ sed "s/^[^$tab]*$tab//" "$tmp/records" > "$tmp/text" || refuse 'sed failed'
 sed -e "/^[^$tab]* (binary file)$tab/s/$tab.*/$tab/" -e "s/^[^$tab]*$tab//" \
   "$tmp/records" > "$tmp/text.nobin" || refuse 'sed failed'
 sed "s/^[^$tab]*$tab//" "$tmp/refrecords" > "$tmp/reftext" || refuse 'sed failed'
+sed "s/^[^$tab]*$tab//" "$tmp/emails" > "$tmp/emailtext" || refuse 'sed failed'
 
-# scan <label> <excuse regex or ''> <grep arguments...>
+# The local allow list: a record that matches a line of guard-allow (extended
+# regular expressions, letter case kept) is exempt from the built-in rules
+# below. It is never exempt from the private patterns and e-mail addresses.
+: > "$tmp/allowed"
+if [ -s "$tmp/guard-allow" ]; then
+  grep -a -n -E -f "$tmp/guard-allow" "$tmp/text" > "$tmp/matches"
+  [ $? -gt 1 ] && refuse "the search failed (is every line of $hooks/guard-allow a valid extended regular expression?)"
+  sed 's/:.*//' "$tmp/matches" > "$tmp/allowed" || refuse 'sed failed'
+fi
+
+# scan <label> <grep arguments...>
 # Searches $scan_text; every match that is not excused becomes a hit, reported
-# with the matching line of $scan_where. A match is excused when the excuse
-# regex (matched without regard to case) matches "<record number>:<matched
-# text>", or when the sed script in $drop deletes that line.
+# with the matching line of $scan_where. A match "<record number>:<matched
+# text>" is excused when $excuse (matched without regard to case) or
+# $excuse_exact (letter case kept) matches it, when the sed script in $drop
+# deletes it, or, with $builtin set, when its record is on the allow list.
+# The first $max hits of a search are listed and the rest are counted.
 scan_where=$tmp/records
 scan_text=$tmp/text
+excuse=
+excuse_exact=
 drop=
+builtin=1
+max=20
 scan() {
   label=$1
-  excuse=$2
-  shift 2
+  shift
   grep -a -n -o -E "$@" "$scan_text" > "$tmp/matches"
   status=$?
   [ "$status" -gt 1 ] && refuse "the search for $label failed (is every line of the local pattern file a valid extended regular expression?)"
@@ -375,17 +441,35 @@ scan() {
   if [ -n "$excuse" ]; then
     grep -a -i -v -E -e "$excuse" "$tmp/matches" > "$tmp/matches.kept"
     [ $? -gt 1 ] && refuse "the search for $label failed"
-  else
-    cat "$tmp/matches" > "$tmp/matches.kept" || refuse "the search for $label failed"
+    cat "$tmp/matches.kept" > "$tmp/matches" || refuse "the search for $label failed"
+  fi
+  if [ -n "$excuse_exact" ]; then
+    grep -a -v -E -e "$excuse_exact" "$tmp/matches" > "$tmp/matches.kept"
+    [ $? -gt 1 ] && refuse "the search for $label failed"
+    cat "$tmp/matches.kept" > "$tmp/matches" || refuse "the search for $label failed"
   fi
   if [ -n "$drop" ]; then
-    sed -e "$drop" "$tmp/matches.kept" > "$tmp/matches" || refuse "the search for $label failed"
-    cat "$tmp/matches" > "$tmp/matches.kept" || refuse "the search for $label failed"
+    sed -e "$drop" "$tmp/matches" > "$tmp/matches.kept" || refuse "the search for $label failed"
+    cat "$tmp/matches.kept" > "$tmp/matches" || refuse "the search for $label failed"
   fi
-  while IFS= read -r match; do
-    where=$(sed -n "${match%%:*}{s/$tab.*//p;q;}" "$scan_where") || refuse "the search for $label failed"
-    printf '  %s: %s: %s\n' "$where" "$label" "${match#*:}" >> "$tmp/hits"
-  done < "$tmp/matches.kept"
+  [ -s "$tmp/matches" ] || return 0
+  LABEL=$label awk -v tab="$tab" -v max="$max" -v builtin="$builtin" '
+    mode == 1 { allowed[$0] = 1; next }
+    mode == 2 {
+      i = index($0, ":"); n = substr($0, 1, i - 1)
+      if (builtin && (n in allowed)) next
+      total++
+      if (total <= max) { k[n]++; text[n, k[n]] = substr($0, i + 1); last = n }
+      next
+    }
+    (FNR in k) {
+      where = substr($0, 1, index($0, tab) - 1)
+      for (j = 1; j <= k[FNR]; j++) print "  " where ": " ENVIRON["LABEL"] ": " text[FNR, j]
+      if (FNR == last) exit
+    }
+    END { if (total > max) print "  ... and " (total - max) " more: " ENVIRON["LABEL"] }
+  ' mode=1 "$tmp/allowed" mode=2 "$tmp/matches" mode=3 "$scan_where" >> "$tmp/hits" \
+    || refuse "the search for $label failed"
 }
 
 # A path under a user folder. A folder name is letters, digits, "_", "." and
@@ -395,56 +479,80 @@ scan() {
 #     in any letter case, because Windows paths are often lower-cased.
 #   - Without a drive only /Users/<name>/<more> and /home/<name>/<more> match,
 #     spelled as macOS and Linux spell them and with something under the
-#     folder, so /home/dashboard and /users/42 do not. A name with a byte
-#     outside ASCII matches without anything under it.
-# The path may follow a one-letter option (-I/home/..., -L/Users/...). It is
-# not matched inside a longer word or URL, nor behind "@" or "~", which import
-# aliases use (@/home/components/x).
-# Excused: folder names that are not a person's (the stock list below, and
-# names that are only digits).
+#     folder, so /home/<page> and /users/42 do not. The home tree may sit
+#     under /nfs, /var, /export or /net, or behind "..". A name with a byte
+#     outside ASCII matches without anything under it, and so does a /Users
+#     name with a space in it, up to the space.
+#   - With nothing under it, /Users/<name> or /home/<name> matches as the
+#     value of a key named home, homedir or home_dir (HOME=/home/<name>) and
+#     as the argument of cd.
+# The path may follow a one-letter option (-I/home/..., -L/Users/...) or an
+# escaped newline, return or tab (\n/home/...). It is not matched inside a
+# longer word or URL, nor behind "~". Behind a quote and "@", a lower-case
+# /home/... is an import alias ("@/home/<dir>/x") and is excused.
+# Excused as well: folder names that are not a person's (the stock list below,
+# and names that are only digits).
 hi=$(printf '\200-\377')
 first="[A-Za-z0-9_$hi]"
 later="[A-Za-z0-9_.$hi-]"
 name="$first$later*"
 sep='[\\/]+'
 anycase='([Uu][Ss][Ee][Rr][Ss]|[Hh][Oo][Mm][Ee])'
+exact='(Users|home)'
 drive="([A-Za-z]:$sep|$sep([Mm][Nn][Tt]$sep)?[A-Za-z]$sep)"
-under="[A-Za-z0-9_.~*{\$$hi-]"
-left='(^|[^A-Za-z0-9_.@~-]|-[A-Za-z])'
-user_path="$left($drive$anycase$sep$name|$sep(Users|home)$sep($name$sep$under|$later*[$hi]$later*))"
-stock_users='you|me|user|username|name|yourname|your-name|your_name|yourusername|your-username|your_username|myuser|myname|example|foo|bar|test|tester|node|runner|runneradmin|ubuntu|debian|vscode|codespace|gitpod|linuxbrew|root|app|admin|administrator|guest|shared|public|default|ec2-user|vagrant|docker|git|jenkins|circleci|travis|vsts|deploy|ci|build|nobody|www-data|pi'
-scan 'path under a user folder' "$anycase$sep($stock_users|[0-9]+)($sep.)?\$" -e "$user_path"
+under="[A-Za-z0-9_.~*{\$%<$hi-]"
+tree="($sep(nfs|var|export|net)|\\.\\.)?"
+quote="[\"'\`]"
+left="(^|[^A-Za-z0-9_.~-]|-[A-Za-z]|\\\\[nrt]|$quote@)"
+homekey="[Hh][Oo][Mm][Ee](_?[Dd][Ii][Rr])?$quote?[[:space:]]*[:=][[:space:]]*$quote?"
+cd="(^|[^A-Za-z0-9_])cd[[:space:]]+$quote?"
+user_path="$left($drive$anycase$sep$name|$tree$sep$exact$sep($name$sep$under|$later*[$hi]$later*)|${sep}Users$sep$name( [A-Za-z0-9_.-]+)+$sep)|($homekey|$cd)$sep$exact$sep$name"
+stock_users='you|me|user|username|name|yourname|your-name|your_name|yourusername|your-username|your_username|myuser|myname|example|demo|foo|bar|test|tester|node|runner|runneradmin|ubuntu|debian|vscode|codespace|gitpod|coder|linuxbrew|root|app|appuser|site|admin|administrator|guest|shared|public|default|ec2-user|azureuser|vagrant|docker|containeradministrator|containeruser|nonroot|git|jenkins|circleci|travis|distiller|vsts|deploy|builder|ci|build|airflow|jovyan|pptruser|nobody|www-data|pi'
+excuse="$anycase$sep($stock_users|[0-9]+)($sep.?)?\$"
+excuse_exact="^[0-9]+:$quote@/home/"
+scan 'path under a user folder' -e "$user_path"
+excuse=
+excuse_exact=
 
 # The same folder in the dashed form the Claude Code CLI writes in project
 # directory names, in any letter case.
-scan 'path under a user folder' '' -e "(^|[^A-Za-z0-9])[A-Za-z]--[Uu][Ss][Ee][Rr][Ss]-[A-Za-z0-9_][A-Za-z0-9_.-]*"
+scan 'path under a user folder' -e "(^|[^A-Za-z0-9])[A-Za-z]--[Uu][Ss][Ee][Rr][Ss]-[A-Za-z0-9_][A-Za-z0-9_.-]*"
 
-# UUID-shaped ids and session links are not searched for in binary files:
-# image and document formats carry ids of their own.
+# Session ids and session links are not searched for in binary files: image
+# and document formats carry ids of their own.
 scan_text=$tmp/text.nobin
 
-# UUID-shaped ids. Invented ids for tests and docs use the documented form
-# 00000000-0000-4000-8000-xxxxxxxxxxxx, which is excused.
+# A session id: a UUID-shaped id that follows the word "session", as a key
+# (session_id, sessionId, session-id, in any letter case) or in a sentence, or
+# that names a transcript file (<id>.jsonl), as the Claude Code CLI writes it.
+# Any other UUID-shaped id passes. Invented ids for tests and docs use the
+# documented form 00000000-0000-4000-8000-xxxxxxxxxxxx, which is excused.
 hex='[0-9a-fA-F]'
-scan 'UUID-shaped id' "^[0-9]+:00000000-0000-4000-8000-$hex{12}\$" \
-  -e "$hex{8}-$hex{4}-$hex{4}-$hex{4}-$hex{12}"
+uuid="$hex{8}-$hex{4}-$hex{4}-$hex{4}-$hex{12}"
+excuse="00000000-0000-4000-8000-$hex{12}(\\.jsonl)?\$"
+scan 'session id' -i \
+  -e "session([_-]?id)?$quote?[[:space:]]*[:=]?[[:space:]]*$quote?$uuid" \
+  -e "$uuid\\.jsonl"
+excuse=
 
 # A link to a web session, as the Claude Code CLI writes it.
-scan 'session link' '' -e 'claude\.ai/code/session_[A-Za-z0-9]'
+scan 'session link' -e 'claude\.ai/code/session_[A-Za-z0-9]'
 
 scan_text=$tmp/text
 
 # Secret shapes: prefixes that providers give their keys, at the start of a
 # word and followed by enough key material that a bare prefix or a short
 # placeholder does not match. In order: Anthropic, Google, GitHub (two forms),
-# Slack, any PEM private key, AWS access key ids, JSON Web Tokens, sk- keys
-# with a known infix, bare sk- keys, Stripe-style sk_/rk_ keys, Perplexity.
+# Slack tokens, any PEM private key, AWS access key ids, JSON Web Tokens, sk-
+# keys with a known infix, bare sk- keys, Stripe-style sk_/rk_ keys,
+# Perplexity, GitLab, Hugging Face, npm, Slack webhook URLs.
 # Excused: a value that holds a placeholder word, or the same character eight
 # times in a row (sk-xxxxxxxx...).
 edge='(^|[^A-Za-z0-9_-])'
 key='[A-Za-z0-9_-]'
+excuse='(example|placeholder|your[-_]|[-_]here|dummy|sample|redacted|changeme)'
 drop='/\(.\)\1\1\1\1\1\1\1/d'
-scan 'secret shape' '(example|placeholder|your[-_]|[-_]here|dummy|sample|redacted|changeme)' \
+scan 'secret shape' \
   -e "${edge}sk-ant-$key{8,}" \
   -e '(^|[^A-Za-z0-9+/_-])AIza[0-9A-Za-z_-]{35}' \
   -e "${edge}gh[pousr]_[A-Za-z0-9]{20,}" \
@@ -456,39 +564,67 @@ scan 'secret shape' '(example|placeholder|your[-_]|[-_]here|dummy|sample|redacte
   -e "${edge}sk-(proj|svcacct|admin|or-v1)-$key{32,}" \
   -e "${edge}sk-[A-Za-z0-9]{32,}" \
   -e "${edge}[sr]k_(live|test)_[A-Za-z0-9]{20,}" \
-  -e "${edge}pplx-[A-Za-z0-9]{32,}"
+  -e "${edge}pplx-[A-Za-z0-9]{32,}" \
+  -e "${edge}glpat-$key{20,}" \
+  -e "${edge}hf_[A-Za-z0-9]{30,}" \
+  -e "${edge}npm_[A-Za-z0-9]{36}" \
+  -e 'hooks\.slack\.com/services/T[A-Za-z0-9_]+/B[A-Za-z0-9_]+/[A-Za-z0-9_]{16,}'
 
-# A database URL with a password in it: <scheme>://<user>:<password>@, the
-# scheme in any letter case. Excused: a password that is, as a whole, a
-# variable or a bracketed placeholder ($VAR, ${VAR}, $(cmd), <...>, {...},
-# {{...}}, [...], %s, %(...)s, #{...}); one of the stock words; one that holds
-# a placeholder word; and one that is the same as the user name.
-db='(postgres(ql)?|mysql|mariadb|mongodb(\+srv)?|rediss?|amqps?|mssql|sqlserver|neo4j(\+s(sc)?)?|bolt(\+s(sc)?)?)'
+# A URL with a password in it: <scheme>://<user>:<password>@, the scheme in
+# any letter case. Database schemes, with or without a driver (+psycopg2), and
+# http(s). The password runs to the last "@" before whitespace, "?", "#", a
+# comma or a quote; in an http(s) URL also before the first "/", so that
+# host:port/path@x is not taken for one.
+# Excused: a password that is, as a whole, a variable or a bracketed
+# placeholder ($VAR, ${VAR}, $(cmd), <...>, {...}, {{...}}, [...], %s,
+# %(...)s, #{...}); one of the stock words; one without a digit that holds a
+# placeholder word; and one that is the same as the user name.
+db='(postgres(ql)?|mysql|mariadb|mongodb|rediss?|amqps?|mssql|sqlserver|oracle|neo4j|bolt)(\+[a-z0-9_]+)?'
 db_user='[^/:@[:space:]]*'
-db_password="[^@[:space:]?#,\"'\`]+"
 variable='(\$[a-z_][a-z0-9_]*|\$\{[^}]*\}|\$\([^)]*\)|<[^>]*>|\{[^}]*\}\}?|\[[^]]*\]|%s|%\([^)]*\)s|#\{[^}]*\})'
-stock_passwords='(pass|pw|pwd|test|user|username|root|admin|guest|postgres|mysql|mariadb|mongo|mongodb|redis|rabbitmq|neo4j|sa|foo|bar|x+|\*+|\.+)'
-placeholder_words='(password|passwd|secret|changeme|example|placeholder|your)'
+stock_passwords='(pass|pw|pwd|test|user|username|root|admin|guest|token|key|apikey|api_key|pat|postgres|mysql|mariadb|mongo|mongodb|redis|rabbitmq|neo4j|sa|foo|bar|x+|\*+|\.+)'
+placeholder_words='(password|passwd|secret|changeme|example|placeholder|redacted|your)'
+excuse="://[^/:@]*:($variable|$stock_passwords|[^0-9]*$placeholder_words[^0-9]*)@\$"
 drop='\|://\([^/:@]*\):\1@$|d'
-scan 'secret shape' "://[^/:@]*:($variable|$stock_passwords|.*$placeholder_words.*)@\$" \
-  -i -e "$db://$db_user:$db_password@"
+scan 'secret shape' -i \
+  -e "$db://$db_user:[^[:space:]?#,\"'\`]+@" \
+  -e "(^|[^A-Za-z0-9+.-])https?://$db_user:[^/[:space:]?#,\"'\`]+@"
+excuse=
 drop=
 
 # This clone's own patterns (extended regular expressions, matched without
 # regard to case), searched like the shapes above: in added lines, messages,
 # file paths and binary files, and also in the names of the pushed refs. Only
-# the matched text is printed, never the patterns.
+# the matched text is printed, never the patterns. The allow list does not
+# apply to them.
+builtin=0
 if [ -s "$tmp/private-patterns" ]; then
-  scan 'private pattern' '' -i -f "$tmp/private-patterns"
+  scan 'private pattern' -i -f "$tmp/private-patterns"
   scan_where=$tmp/refrecords
   scan_text=$tmp/reftext
-  scan 'private pattern' '' -i -f "$tmp/private-patterns"
+  scan 'private pattern' -i -f "$tmp/private-patterns"
+fi
+
+# E-mail addresses: author, committer, tagger and message trailers, against
+# the local private-emails file (extended regular expressions, matched without
+# regard to case). Without that file no address is refused.
+if [ -s "$tmp/private-emails" ] && [ -s "$tmp/emails" ]; then
+  grep -a -n -i -E -f "$tmp/private-emails" "$tmp/emailtext" > "$tmp/matches"
+  [ $? -gt 1 ] && refuse "the e-mail check failed (is every line of $hooks/private-emails a valid extended regular expression?)"
+  awk -v tab="$tab" '
+    mode == 1 { i = index($0, ":"); hit[substr($0, 1, i - 1)] = 1; next }
+    (FNR in hit) {
+      i = index($0, tab)
+      print "  " substr($0, 1, i - 1) " matches the local private-emails list: " substr($0, i + 1)
+    }
+  ' mode=1 "$tmp/matches" mode=2 "$tmp/emails" >> "$tmp/hits" || refuse 'the e-mail check failed'
 fi
 
 if [ -s "$tmp/hits" ]; then
   say "refusing to push to $remote_name:"
   cat "$tmp/hits" >&2
-  say 'fix the commits (amend or rebase), or see docs/PUSH_GUARD.md for a reviewed exception.'
+  say 'fix the commits (amend or rebase). For a reviewed exception, UNDERTOW_GUARD_ALLOW=<full commit hash>;'
+  say 'for a false positive that keeps coming back, the local guard-allow file. See docs/PUSH_GUARD.md.'
   exit 1
 fi
-exit 0
+pass "$@"
