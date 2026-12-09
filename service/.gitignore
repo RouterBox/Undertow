@@ -1,0 +1,11 @@
+node_modules/
+.models/
+.env
+logs/
+.ingest-history-state.json
+.undertow-enabled
+.env.bak-*
+*.log
+keeper-ledger.json
+vault-ledger.json
+daemon-config.json
