@@ -317,6 +317,28 @@ test('callLLM: a connection failure is null, or thrown as LLMConnectionError whe
   assert.equal(await callLLM('claude-haiku-5-5', 's', 'u', 10, { provider: failing(badRequest), throwOnConnectionError: true }), null);
 });
 
+test('callLLM: a connection failure logs the underlying cause', async () => {
+  const { default: Anthropic } = await import('@anthropic-ai/sdk');
+  const { causeDetail } = await import('../llm.js');
+  const socket = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+  const dns = Object.assign(new Error('getaddrinfo failed'), { code: 'ENOTFOUND' });
+  const fetchFailed = Object.assign(new TypeError('fetch failed'), { cause: socket });
+  const e = new Anthropic.APIConnectionError({ cause: fetchFailed });
+
+  assert.equal(causeDetail(e), 'fetch failed <- read ECONNRESET');
+  assert.equal(causeDetail(new Anthropic.APIConnectionError({ cause: dns })), 'ENOTFOUND getaddrinfo failed');
+  assert.equal(causeDetail(new Error('no cause')), '');
+
+  const logged = [];
+  const log = (...args) => logged.push(args);
+  await callLLM('claude-haiku-5-5', 's', 'u', 10, { provider: { async createMessage() { throw e; } }, log });
+  assert.deepEqual(logged, [['api', 'error', 'claude-haiku-5-5: Connection error.', { detail: 'cause: fetch failed <- read ECONNRESET' }]]);
+
+  logged.length = 0;
+  await callLLM('claude-haiku-5-5', 's', 'u', 10, { provider: { async createMessage() { throw new Error('boom'); } }, log });
+  assert.deepEqual(logged, [['api', 'error', 'claude-haiku-5-5: boom', {}]]);
+});
+
 test('callLLM: overloaded twice falls back to the query model', async () => {
   const models = [];
   const provider = {
