@@ -317,6 +317,22 @@ export function llmTrouble(status = getLLMStatus()) {
 export function resetLLMStatus() { modelStatus.clear(); }
 
 /**
+ * The chain of underlying errors behind e (at most three deep), as one line:
+ * "fetch failed <- ECONNRESET read ECONNRESET". The SDK's "Connection error."
+ * says nothing about why; the code on the cause (ECONNRESET, ETIMEDOUT,
+ * ENOTFOUND, ...) does. Empty when e has no cause.
+ */
+export function causeDetail(e) {
+  const parts = [];
+  for (let c = e?.cause, depth = 0; c && depth < 3; c = c.cause, depth++) {
+    const message = String(c.message ?? c);
+    const code = c.code && !message.includes(c.code) ? `${c.code} ` : '';
+    parts.push(code + message);
+  }
+  return parts.join(' <- ').slice(0, 300);
+}
+
+/**
  * Resilient call with retry + model fallback. Returns { response, model } or
  * null on failure (callers treat null as "no answer"). Callers read
  * response.content[0].text, so text blocks are moved to the front.
@@ -394,7 +410,8 @@ export async function callLLM(model, system, userContent, maxTokens = 500, { log
         noteHttpError(currentModel, e, status, message, log, now);
         return null;
       } else {
-        log('api', 'error', `${currentModel}: ${safeDetail(message)}`);
+        const cause = causeDetail(e);
+        log('api', 'error', `${currentModel}: ${safeDetail(message)}`, cause ? { detail: `cause: ${safeDetail(cause)}` } : {});
         noteUnreachable(currentModel, !isConnectionError(e) ? 'error' : (e instanceof Anthropic.APIConnectionTimeoutError ? 'timeout' : 'connection'), now);
         if (throwOnConnectionError && isConnectionError(e)) throw new LLMConnectionError(message);
         return null;
