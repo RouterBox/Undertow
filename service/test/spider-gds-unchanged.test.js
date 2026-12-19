@@ -86,11 +86,15 @@ test('a recompute in which any step failed is tried again on the next run', asyn
   }
 });
 
-test('a signature that cannot be read never counts as unchanged', async () => {
+test('a signature that cannot be read never counts as unchanged, and says so in the log', async () => {
   const { runCypher, calls } = stub(fresh({ signatureFails: true }));
-  await recomputeGDSIfChanged(runCypher, log, null);
-  await recomputeGDSIfChanged(runCypher, log, null);
+  const logs = [];
+  await recomputeGDSIfChanged(runCypher, (...a) => logs.push(a), null);
+  await recomputeGDSIfChanged(runCypher, (...a) => logs.push(a), null);
   assert.equal(calls.project, 2);
+  const warns = logs.filter(l => l[1] === 'warn' && /GDS signature query failed/.test(l[2]));
+  assert.equal(warns.length, 2);
+  assert.match(warns[0][2], /read failed/);
 });
 
 test('each namespace has its own signature', async () => {

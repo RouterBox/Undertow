@@ -12,7 +12,8 @@
 // sent to the model. "The same turn" means the same prompt AND the same reply:
 // a new fact answered with a stock "Noted." is a different turn. Only tokens
 // that are ids or times by their shape are ignored in the comparison; every
-// other number counts, so "0 errors" and "17 errors" are different turns.
+// other number counts, so "0 errors" and "17 errors" are different turns, and
+// so are app.js:12:34 and app.js:98:76.
 // What decides is what the turn held, never who or what the session is.
 
 import { createHash } from 'crypto';
@@ -22,7 +23,9 @@ export const DEFAULT_REPEAT_TURN_HOURS = 6;
 
 // Tokens that name one occurrence of a thing and say nothing about it. Each is
 // recognised by shape alone. Plain numbers, versions and names with digits in
-// them (v2, web1) are left as they are.
+// them (v2, web1) are left as they are. A clock time is taken for one only when
+// it says so itself (a Z, or am/pm, after it): a bare 12:34 is as likely a line
+// and column, a port, a ratio or a duration, and those count.
 function withoutIdsAndTimes(text) {
   return String(text || '')
     .replace(/<task-id>[^<]*<\/task-id>/gi, '<task-id>#</task-id>')
@@ -31,7 +34,7 @@ function withoutIdsAndTimes(text) {
     .replace(/\btoolu_[A-Za-z0-9]+\b/g, '#id')
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '#id')
     .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?/g, '#time')
-    .replace(/\b\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?(Z\b|\s?[AaPp][Mm]\b)?/g, '#time')
+    .replace(/(?<![\w:.])\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?(Z|\s?[AaPp][Mm])(?!\w)/g, '#time')
     .replace(/\s+/g, ' ')
     .trim();
 }

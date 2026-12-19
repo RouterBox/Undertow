@@ -52,7 +52,7 @@ const GDS_REL_QUERY =
 // signature means the same scores. (None of the three is given the weights
 // today; they are in the signature so that stays true if one is.) null when it
 // cannot be read.
-async function gdsSignature(runCypher, ns = null) {
+async function gdsSignature(runCypher, ns = null, log = () => {}) {
   try {
     const rows = await runCypher(`
       MATCH (n:Neuron) WHERE (($ns IS NULL AND n.namespace IS NULL) OR n.namespace = $ns) AND n.superseded IS NULL
@@ -68,7 +68,8 @@ async function gdsSignature(runCypher, ns = null) {
     if (!r || !r.nodeHash || !r.relHash) return null;
     const int = (v) => v?.low ?? v ?? 0;
     return `${int(r.nodes)}|${int(r.rels)}|${r.nodeHash}|${r.relHash}`;
-  } catch {
+  } catch (e) {
+    log('spider', 'warn', `GDS signature query failed (the scores are recomputed as if the graph had changed): ${e.message}`);
     return null;
   }
 }
@@ -85,7 +86,7 @@ const scoredSignature = new Map();
 // never counts as "unchanged". Returns true when it recomputed.
 async function recomputeGDSIfChanged(runCypher, log, ns = null) {
   const key = ns ?? '';
-  const before = await gdsSignature(runCypher, ns);
+  const before = await gdsSignature(runCypher, ns, log);
   if (before !== null && scoredSignature.get(key) === before) {
     log('spider', 'info', 'phase 3: GDS scores are current (the neurons, synapses and weights are the ones they were computed from), not recomputed');
     return false;

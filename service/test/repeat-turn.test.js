@@ -22,9 +22,9 @@ const turn = (prompt, ...reply) => ({ prompt, reply: reply.map(r => (typeof r ==
 
 test('two turns that differ only in ids and times have the same key', () => {
   const a = turnKey(turn('<task-notification> <task-id>b3dzfglw4</task-id> <tool-use-id>toolu_01AbCdEf</tool-use-id> tasks/b3dzfglw4.output done at 2026-01-05T16:37:02.118Z </task-notification>',
-    'Checked at 16:37: nothing changed.', { tool: `Bash: {"command":"poll ${uuid('a')}"}` }));
+    'Checked at 16:37Z: nothing changed.', { tool: `Bash: {"command":"poll ${uuid('a')}"}` }));
   const b = turnKey(turn('<task-notification> <task-id>bqyh0yi1q</task-id> <tool-use-id>toolu_01ZyXwVu</tool-use-id> tasks/bqyh0yi1q.output done at 2026-01-05T17:07:44.902Z </task-notification>',
-    'Checked at 17:07: nothing changed.', { tool: `Bash: {"command":"poll ${uuid('b')}"}` }));
+    'Checked at 17:07Z: nothing changed.', { tool: `Bash: {"command":"poll ${uuid('b')}"}` }));
   assert.equal(a, b);
 });
 
@@ -35,6 +35,20 @@ test('a number that is not an id or a time is part of the key', () => {
   assert.notEqual(key('1549 neurons'), key('1551 neurons'));
   const edit = (n) => turnKey(turn('go', { tool: `Edit: {"file_path":"a.js","new_string":"limit = ${n}"}` }));
   assert.notEqual(edit(10), edit(500));
+});
+
+test('a clock time is ignored only when it is marked as one', () => {
+  const key = (reply) => turnKey(turn('status?', reply));
+  assert.equal(key('Checked at 16:37Z, all quiet.'), key('Checked at 17:07Z, all quiet.'));
+  assert.equal(key('Checked at 4:37 PM, all quiet.'), key('Checked at 5:07 pm, all quiet.'));
+  assert.equal(key('Checked at 16:37:02Z, all quiet.'), key('Checked at 17:07:44.5Z, all quiet.'));
+  // A bare pair of numbers with a colon is not taken for a time.
+  assert.notEqual(key('error at app.js:12:34'), key('error at app.js:98:76'));
+  assert.notEqual(key('listening on 127.0.0.1:3030'), key('listening on 127.0.0.1:8080'));
+  assert.notEqual(key('listening on localhost:30'), key('listening on localhost:80'));
+  assert.notEqual(key('took 1:30'), key('took 45:10'));
+  assert.notEqual(key('took 00:01:30'), key('took 00:45:10'));
+  assert.notEqual(key('ratio 16:10'), key('ratio 21:10'));
 });
 
 test('the prompt is part of the key: a new prompt with a stock reply is a different turn', () => {
