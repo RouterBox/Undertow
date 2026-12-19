@@ -44,26 +44,30 @@ const GDS_NODE_QUERY =
 const GDS_REL_QUERY =
   'MATCH (a:Neuron)-[s:SYNAPSE]-(b:Neuron) WHERE ((($ns IS NULL AND a.namespace IS NULL) OR a.namespace = $ns) AND (($ns IS NULL AND b.namespace IS NULL) OR b.namespace = $ns)) AND a.superseded IS NULL AND b.superseded IS NULL RETURN id(a) AS source, id(b) AS target, s.weight AS weight';
 
-// What the GDS scores are computed from, as one string: how many neurons and
-// synapses the projection would hold, and the sum and sum of squares of the
-// synapse weights (rounded: a float sum can differ in its last digits from one
-// read to the next). PageRank, betweenness and Louvain read nothing else, so the
-// same signature means the same scores. (None of the three is given the weights
+// What the GDS scores are computed from, as one string: which neurons and which
+// synapses (their two ends and weight) the projection would hold. Each list is
+// sorted and hashed, so a neuron deleted and another added, or a synapse moved
+// to another neuron at the same weight, changes the signature although no count
+// does. PageRank, betweenness and Louvain read nothing else, so the same
+// signature means the same scores. (None of the three is given the weights
 // today; they are in the signature so that stays true if one is.) null when it
 // cannot be read.
 async function gdsSignature(runCypher, ns = null) {
   try {
     const rows = await runCypher(`
       MATCH (n:Neuron) WHERE (($ns IS NULL AND n.namespace IS NULL) OR n.namespace = $ns) AND n.superseded IS NULL
-      WITH count(n) AS nodes
+      WITH coalesce(n.uid, elementId(n)) AS k ORDER BY k
+      WITH collect(k) AS nodes
       OPTIONAL MATCH (a:Neuron)-[s:SYNAPSE]->(b:Neuron)
       WHERE ((($ns IS NULL AND a.namespace IS NULL) OR a.namespace = $ns) AND (($ns IS NULL AND b.namespace IS NULL) OR b.namespace = $ns))
         AND a.superseded IS NULL AND b.superseded IS NULL
-      RETURN nodes, count(s) AS rels, coalesce(sum(s.weight), 0.0) AS weight, coalesce(sum(s.weight * s.weight), 0.0) AS squares`, { ns });
+      WITH nodes, coalesce(a.uid, elementId(a)) + '>' + coalesce(b.uid, elementId(b)) + '=' + toString(coalesce(s.weight, 0.0)) AS r ORDER BY r
+      WITH nodes, collect(r) AS rels
+      RETURN size(nodes) AS nodes, size(rels) AS rels, apoc.util.md5(nodes) AS nodeHash, apoc.util.md5(rels) AS relHash`, { ns });
     const r = rows?.[0];
-    if (!r) return null;
+    if (!r || !r.nodeHash || !r.relHash) return null;
     const int = (v) => v?.low ?? v ?? 0;
-    return `${int(r.nodes)}|${int(r.rels)}|${Number(r.weight).toFixed(6)}|${Number(r.squares).toFixed(6)}`;
+    return `${int(r.nodes)}|${int(r.rels)}|${r.nodeHash}|${r.relHash}`;
   } catch {
     return null;
   }
@@ -83,7 +87,7 @@ async function recomputeGDSIfChanged(runCypher, log, ns = null) {
   const key = ns ?? '';
   const before = await gdsSignature(runCypher, ns);
   if (before !== null && scoredSignature.get(key) === before) {
-    log('spider', 'info', 'phase 3: GDS scores are current (no neuron, synapse or weight changed since they were computed), not recomputed');
+    log('spider', 'info', 'phase 3: GDS scores are current (the neurons, synapses and weights are the ones they were computed from), not recomputed');
     return false;
   }
   log('spider', 'info', 'phase 3: pre-computing GDS scores');
