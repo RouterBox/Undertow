@@ -18,6 +18,7 @@ function setup() {
   mkdirSync(join(dir, 'daemons'));
   copyFileSync(join(serviceDir, 'daemons', 'keeper.js'), join(dir, 'daemons', 'keeper.js'));
   copyFileSync(join(serviceDir, 'agent-roster.js'), join(dir, 'agent-roster.js'));
+  copyFileSync(join(serviceDir, 'normalize-text.js'), join(dir, 'normalize-text.js'));
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
   const ledger = join(dir, 'keeper-ledger.json'); // the copy's default ledger path
   writeFileSync(ledger, JSON.stringify({ saved_at: '2026-01-01T00:00:00.000Z', sessions: { seeded: { tier: 'conscious', lastSeen: Date.now() } } }));

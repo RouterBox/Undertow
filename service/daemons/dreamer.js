@@ -15,6 +15,7 @@ import { recordPursuitDay } from '../pursuit-day.js';
 import { HELD_NAMESPACE, durableKind, nodeTypeForKind, countHeld, heldUpdateName, packConnections } from '../held.js';
 import { tokenize } from './lexical.js';
 import { readTail, TAIL_STEPS } from '../transcript-tail.js';
+import { replyKey, repeatOfEmptyReply, noteReply, DEFAULT_REPEAT_REPLY_HOURS } from '../repeat-reply.js';
 
 
 const SUMMARIZE_SYSTEM_PROMPT = `You are Undertow's turn summarizer. Review what happened and extract ONLY what matters for long-term memory.
@@ -598,9 +599,12 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   // the session and the excerpt. Null when no transcript was read, since two
   // such turns cannot be told apart.
   let turnKey = null;
+  // The turn's reply as one key (repeat-reply.js); null when there is none to compare.
+  let replyId = null;
   if (transcript_path) {
     try {
       const raw = await readTurnText(transcript_path);
+      replyId = replyKey(parseTurn(raw)?.reply);
       transcript = buildTranscriptExcerpt(raw) ?? stripUndertowInjections(raw).slice(-2000);
       paragraphs = restatementParagraphs(raw);
       ({ at: startedAt, exact: startExact } = turnStartedAt(raw));
@@ -672,6 +676,22 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
     .filter(f => Array.isArray(f.flashNeurons))
     .flatMap(f => f.flashNeurons)
     .filter(listableName))].slice(0, MAX_FLASH_NEURON_NAMES);
+
+  // Habituation on the reply side (repeat-reply.js): this session gave the same
+  // reply a while ago, its summary came back empty, and nothing here is waiting
+  // for a verdict. The model would be asked the same question for the same
+  // answer, so it is not asked, and no downstream daemon is started for a turn
+  // that wrote nothing (Spider and Janitor take their work from the graph, so
+  // the next summarized turn starts them). dreamer.repeatReplyHours sets the
+  // window; 0 turns the check off.
+  const repeatHours = getDaemonConfig('dreamer')?.repeatReplyHours ?? DEFAULT_REPEAT_REPLY_HOURS;
+  if (evaluated.length === 0 && Object.keys(session.explicitFeedback || {}).length === 0) {
+    const minutes = repeatOfEmptyReply(session, replyId, repeatHours);
+    if (minutes !== null) {
+      log('summarize', 'info', `summarize skipped: session ${who} gave the same reply ${minutes} min ago and its summary was empty`);
+      return;
+    }
+  }
 
   // Claim the entries before the await: Stops for one session can overlap, and a
   // second Stop must not send the same entries to the judge while this one waits.
@@ -755,6 +775,9 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
     log('summarize', firstText && jsonMatch ? 'info' : 'warn',
       `reply (${turnKind} turn): ${how}, insights ${n(parsed.insights)}, updates ${n(parsed.updates)}, train ${n(parsed.train_of_thought)}, flash_results ${n(parsed.flash_results)}`,
       { detail: replyShape });
+    // Remembered only when the reply parsed and held nothing at all; a reply
+    // with anything in it is forgotten, so the next one like it is summarized.
+    noteReply(session, replyId, Boolean(firstText && jsonMatch) && n(parsed.insights) + n(parsed.updates) + n(parsed.train_of_thought) + n(parsed.flash_results) === 0);
   } catch (e) {
     log('summarize', 'warn', `reply (${turnKind} turn): JSON parse failed`, { detail: `${replyShape}; ${parseErrorShape(e)}` });
     return;

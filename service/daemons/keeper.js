@@ -19,6 +19,7 @@ import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { lookupAgent, validRosterUrls } from '../agent-roster.js';
+import { normalizeIds } from '../normalize-text.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // UNDERTOW_KEEPER_LEDGER overrides the ledger file (the test run points it at a temp dir).
@@ -144,19 +145,10 @@ function isSystemPlumbing(text) {
   return t.includes('[SYSTEM NOTIFICATION - NOT USER INPUT]') || t.includes('<task-notification>');
 }
 
-// Normalize away ids, numbers, and whitespace so "task b3dzfglw4 completed"
-// and "task bqyh0yi1q completed" fingerprint identically. Structural rules
-// first: task/tool ids and task output paths are ids even when they contain
-// no digits (e.g. "bepwhfzgs"), so the digit rule alone misses them.
+// Normalize away ids, numbers, and whitespace (normalize-text.js) so "task
+// b3dzfglw4 completed" and "task bqyh0yi1q completed" fingerprint identically.
 function fingerprint(text) {
-  const norm = String(text || '').toLowerCase()
-    .replace(/<task-id>[^<]*<\/task-id>/g, '<task-id>#</task-id>')
-    .replace(/<tool-use-id>[^<]*<\/tool-use-id>/g, '<tool-use-id>#</tool-use-id>')
-    .replace(/tasks[\\/][a-z0-9_-]+\.output/g, 'tasks/#.output')
-    .replace(/[a-z0-9]*\d[a-z0-9]*/g, '#')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 600);
+  const norm = normalizeIds(text).slice(0, 600);
   let h = 0;
   for (let i = 0; i < norm.length; i++) h = (h * 31 + norm.charCodeAt(i)) | 0;
   return h.toString(36) + ':' + norm.length;
