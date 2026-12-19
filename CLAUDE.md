@@ -66,6 +66,8 @@ Results are combined, deduplicated, domain-scored (CWD project detection), diver
 
 A habituated turn is a heartbeat, so no daemon takes a turn there. The Keeper records per session why the latest prompt was habituated: `repeat` (near-identical to one seen within `habituationHours`) or `plumbing` (task notifications and other harness text). On `repeat`, Stop skips every daemon and PostToolUse skips Gobble. On `plumbing`, Stop skips only Wonder's pre-warm; Dreamer and the rest still run. A later normal prompt clears the flag. See [docs/KEEPER.md](docs/KEEPER.md).
 
+Dreamer habituates on the whole turn as well (`service/repeat-turn.js`): a turn with the same prompt and the same reply as one the session went through within `dreamer.repeatTurnHours` (default 6), whose summary came back empty, is not sent to the summarizer again, unless a flash or explicit feedback is waiting for a verdict. Only the model call is skipped; the downstream daemons still start. Spider recomputes the GDS scores only when the neurons, synapses or weights are not the ones they were last computed from.
+
 ## Domain Scoring
 
 The hook sends `cwd` (working directory). That string, lowercased, is the project key: Undertow does not look at the filesystem or at git. A neuron is in the session's project when its key is the same folder, a folder above it or a folder below it; the upper folder must be at least 3 path segments deep and not a home directory (`/home/<name>` at the filesystem root, or `users/<name>` at a drive root: `c:/`, `/mnt/c/` under WSL, `/` on macOS), so a shallow key (`/srv/app`) matches only itself. Untagged and `general` neurons are in every project. Then:

@@ -15,6 +15,7 @@ import { recordPursuitDay } from '../pursuit-day.js';
 import { HELD_NAMESPACE, durableKind, nodeTypeForKind, countHeld, heldUpdateName, packConnections } from '../held.js';
 import { tokenize } from './lexical.js';
 import { readTail, TAIL_STEPS } from '../transcript-tail.js';
+import { turnKey as repeatKey, repeatOfEmptyTurn, noteTurn, DEFAULT_REPEAT_TURN_HOURS } from '../repeat-turn.js';
 
 
 const SUMMARIZE_SYSTEM_PROMPT = `You are Undertow's turn summarizer. Review what happened and extract ONLY what matters for long-term memory.
@@ -598,9 +599,12 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
   // the session and the excerpt. Null when no transcript was read, since two
   // such turns cannot be told apart.
   let turnKey = null;
+  // The turn (prompt and reply) as one key (repeat-turn.js); null when there is none to compare.
+  let repeatId = null;
   if (transcript_path) {
     try {
       const raw = await readTurnText(transcript_path);
+      repeatId = repeatKey(parseTurn(raw));
       transcript = buildTranscriptExcerpt(raw) ?? stripUndertowInjections(raw).slice(-2000);
       paragraphs = restatementParagraphs(raw);
       ({ at: startedAt, exact: startExact } = turnStartedAt(raw));
@@ -672,6 +676,72 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
     .filter(f => Array.isArray(f.flashNeurons))
     .flatMap(f => f.flashNeurons)
     .filter(listableName))].slice(0, MAX_FLASH_NEURON_NAMES);
+
+  // What every Stop starts once the turn has been dealt with. `retried` is true
+  // when the turn's model call was made again later (issue 36).
+  const startDownstream = (retried = false) => {
+    // Opus daemon: prepare flashes for next turn using full transcript context
+    // (live graph only — skip for namespaced sessions). Not after a retried turn:
+    // the pre-warm is for the prompt that follows this Stop, and that moment has passed.
+    if (!ns && !skipWonder && !retried && isDaemonEnabled('wonder')) {
+      log('summarize', 'info', 'triggering wonder daemon');
+      wonder.prepare({
+        session, transcriptPath: transcript_path, cwd, sessionId: session_id,
+        runCypher, callAnthropic, log
+      }).catch(e => {
+        log('wonder', 'error', `wonder prepare failed: ${e.message}`);
+      });
+    }
+
+    // Run downstream daemons. Stop fires after every turn, so each is gated:
+    // one run at a time per namespace, and a pause between runs.
+    const spiderConfig = getDaemonConfig('spider');
+    if (isDaemonEnabled('spider') && spiderConfig.schedule === 'session-end') {
+      const gated = gateRun(`spider:${ns ?? ''}`, (spiderConfig.minIntervalSeconds ?? 300) * 1000, () => {
+        log('summarize', 'info', 'triggering spider daemon');
+        return spider.run({ runCypher, callAnthropic, config: spiderConfig, log, namespace: ns });
+      });
+      gated.promise?.catch(e => {
+        log('spider', 'error', `spider failed during summarize: ${e.message}`);
+      });
+    }
+
+    // Janitor daemon — clean up garbage neurons
+    if (isDaemonEnabled('janitor')) {
+      const janitorConfig = getDaemonConfig('janitor');
+      const gated = gateRun(`janitor:${ns ?? ''}`, (janitorConfig.minIntervalSeconds ?? 300) * 1000, () =>
+        janitor.run({ runCypher, log, namespace: ns }));
+      gated.promise?.catch(e => {
+        log('janitor', 'error', `janitor failed: ${e.message}`);
+      });
+    }
+
+    // Perplexity deep research — feeds the graph with research on session topics
+    // (writes to the live graph — skip for namespaced sessions)
+    if (!ns && isDaemonEnabled('prowler') && session.activeTopics.length > 0) {
+      log('summarize', 'info', 'triggering prowler daemon');
+      prowler.deepResearch({ topics: session.activeTopics, session, runCypher, embedNeuron, log }).catch(e => {
+        log('prowler', 'error', `prowler failed: ${e.message}`);
+      });
+    }
+  };
+
+  // Habituation on the whole turn (repeat-turn.js): this session went through
+  // the same turn a while ago (the same prompt and the same reply), its summary
+  // came back empty, and nothing here is waiting for a verdict. The model would
+  // be asked the same question for the same answer, so it is not asked. Only
+  // the model call is left out: the downstream daemons are started as after
+  // any other turn, since the Stop hook is the only thing that starts them.
+  // dreamer.repeatTurnHours sets the window; 0 turns the check off.
+  const repeatHours = getDaemonConfig('dreamer')?.repeatTurnHours ?? DEFAULT_REPEAT_TURN_HOURS;
+  if (evaluated.length === 0 && Object.keys(session.explicitFeedback || {}).length === 0) {
+    const minutes = repeatOfEmptyTurn(session, repeatId, repeatHours);
+    if (minutes !== null) {
+      log('summarize', 'info', `summarize skipped: session ${who} went through the same turn ${minutes} min ago and its summary was empty`);
+      startDownstream();
+      return;
+    }
+  }
 
   // Claim the entries before the await: Stops for one session can overlap, and a
   // second Stop must not send the same entries to the judge while this one waits.
@@ -755,6 +825,9 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
     log('summarize', firstText && jsonMatch ? 'info' : 'warn',
       `reply (${turnKind} turn): ${how}, insights ${n(parsed.insights)}, updates ${n(parsed.updates)}, train ${n(parsed.train_of_thought)}, flash_results ${n(parsed.flash_results)}`,
       { detail: replyShape });
+    // Remembered only when the reply parsed and held nothing at all; a turn
+    // with anything in it is forgotten, so the next one like it is summarized.
+    noteTurn(session, repeatId, Boolean(firstText && jsonMatch) && n(parsed.insights) + n(parsed.updates) + n(parsed.train_of_thought) + n(parsed.flash_results) === 0);
   } catch (e) {
     log('summarize', 'warn', `reply (${turnKind} turn): JSON parse failed`, { detail: `${replyShape}; ${parseErrorShape(e)}` });
     return;
@@ -1335,50 +1408,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
       : [...parsed.train_of_thought, ...session.activeTopics])].slice(0, 10);
   }
 
-  // Opus daemon: prepare flashes for next turn using full transcript context
-  // (live graph only — skip for namespaced sessions). Not after a retried turn:
-  // the pre-warm is for the prompt that follows this Stop, and that moment has passed.
-  if (!ns && !skipWonder && !retried && isDaemonEnabled('wonder')) {
-    log('summarize', 'info', 'triggering wonder daemon');
-    wonder.prepare({
-      session, transcriptPath: transcript_path, cwd, sessionId: session_id,
-      runCypher, callAnthropic, log
-    }).catch(e => {
-      log('wonder', 'error', `wonder prepare failed: ${e.message}`);
-    });
-  }
-
-  // Run downstream daemons. Stop fires after every turn, so each is gated:
-  // one run at a time per namespace, and a pause between runs.
-  const spiderConfig = getDaemonConfig('spider');
-  if (isDaemonEnabled('spider') && spiderConfig.schedule === 'session-end') {
-    const gated = gateRun(`spider:${ns ?? ''}`, (spiderConfig.minIntervalSeconds ?? 300) * 1000, () => {
-      log('summarize', 'info', 'triggering spider daemon');
-      return spider.run({ runCypher, callAnthropic, config: spiderConfig, log, namespace: ns });
-    });
-    gated.promise?.catch(e => {
-      log('spider', 'error', `spider failed during summarize: ${e.message}`);
-    });
-  }
-
-  // Janitor daemon — clean up garbage neurons
-  if (isDaemonEnabled('janitor')) {
-    const janitorConfig = getDaemonConfig('janitor');
-    const gated = gateRun(`janitor:${ns ?? ''}`, (janitorConfig.minIntervalSeconds ?? 300) * 1000, () =>
-      janitor.run({ runCypher, log, namespace: ns }));
-    gated.promise?.catch(e => {
-      log('janitor', 'error', `janitor failed: ${e.message}`);
-    });
-  }
-
-  // Perplexity deep research — feeds the graph with research on session topics
-  // (writes to the live graph — skip for namespaced sessions)
-  if (!ns && isDaemonEnabled('prowler') && session.activeTopics.length > 0) {
-    log('summarize', 'info', 'triggering prowler daemon');
-    prowler.deepResearch({ topics: session.activeTopics, session, runCypher, embedNeuron, log }).catch(e => {
-      log('prowler', 'error', `prowler failed: ${e.message}`);
-    });
-  }
+  startDownstream(retried);
 }
 
 // --- Session-start handler (SessionStart hook) ---
@@ -1501,4 +1531,4 @@ async function summarizeForTurn(deps, keeper) {
 }
 
 export { connectionTarget, echoOf, ECHO_THRESHOLD, restatementOf, assistantParagraphs, restatementParagraphs, parseErrorShape };
-export { readTurnText, buildTranscriptExcerpt, summarizeForTurn, SUMMARIZE_SYSTEM_PROMPT, AGENT_SUMMARIZE_SYSTEM_PROMPT, SESSION_START_SYSTEM_PROMPT, handleSummarize, handleSessionStart, handleRehydrate };
+export { parseTurn, readTurnText, buildTranscriptExcerpt, summarizeForTurn, SUMMARIZE_SYSTEM_PROMPT, AGENT_SUMMARIZE_SYSTEM_PROMPT, SESSION_START_SYSTEM_PROMPT, handleSummarize, handleSessionStart, handleRehydrate };

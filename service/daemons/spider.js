@@ -44,15 +44,75 @@ const GDS_NODE_QUERY =
 const GDS_REL_QUERY =
   'MATCH (a:Neuron)-[s:SYNAPSE]-(b:Neuron) WHERE ((($ns IS NULL AND a.namespace IS NULL) OR a.namespace = $ns) AND (($ns IS NULL AND b.namespace IS NULL) OR b.namespace = $ns)) AND a.superseded IS NULL AND b.superseded IS NULL RETURN id(a) AS source, id(b) AS target, s.weight AS weight';
 
+// What the GDS scores are computed from, as one string: which neurons and which
+// synapses (their two ends and weight) the projection would hold. Each list is
+// sorted and hashed, so a neuron deleted and another added, or a synapse moved
+// to another neuron at the same weight, changes the signature although no count
+// does. PageRank, betweenness and Louvain read nothing else, so the same
+// signature means the same scores. (None of the three is given the weights
+// today; they are in the signature so that stays true if one is.) null when it
+// cannot be read.
+async function gdsSignature(runCypher, ns = null, log = () => {}) {
+  try {
+    const rows = await runCypher(`
+      MATCH (n:Neuron) WHERE (($ns IS NULL AND n.namespace IS NULL) OR n.namespace = $ns) AND n.superseded IS NULL
+      WITH coalesce(n.uid, elementId(n)) AS k ORDER BY k
+      WITH collect(k) AS nodes
+      OPTIONAL MATCH (a:Neuron)-[s:SYNAPSE]->(b:Neuron)
+      WHERE ((($ns IS NULL AND a.namespace IS NULL) OR a.namespace = $ns) AND (($ns IS NULL AND b.namespace IS NULL) OR b.namespace = $ns))
+        AND a.superseded IS NULL AND b.superseded IS NULL
+      WITH nodes, coalesce(a.uid, elementId(a)) + '>' + coalesce(b.uid, elementId(b)) + '=' + toString(coalesce(s.weight, 0.0)) AS r ORDER BY r
+      WITH nodes, collect(r) AS rels
+      RETURN size(nodes) AS nodes, size(rels) AS rels, apoc.util.md5(nodes) AS nodeHash, apoc.util.md5(rels) AS relHash`, { ns });
+    const r = rows?.[0];
+    if (!r || !r.nodeHash || !r.relHash) return null;
+    const int = (v) => v?.low ?? v ?? 0;
+    return `${int(r.nodes)}|${int(r.rels)}|${r.nodeHash}|${r.relHash}`;
+  } catch (e) {
+    log('spider', 'warn', `GDS signature query failed (the scores are recomputed as if the graph had changed): ${e.message}`);
+    return null;
+  }
+}
+
+// The signature the scores now in the graph were computed from, per namespace
+// ('' is the live graph). In memory only: the first run after a start recomputes.
+const scoredSignature = new Map();
+
+// Phase 3 of a run. The Stop hook starts a run after most turns, and most of
+// those find nothing to connect and nothing changed: recomputing then writes
+// the same three scores onto every neuron again. So the recompute is skipped
+// while the signature is the one the current scores were computed from. A
+// signature that cannot be read, or a recompute that did not fully succeed,
+// never counts as "unchanged". Returns true when it recomputed.
+async function recomputeGDSIfChanged(runCypher, log, ns = null) {
+  const key = ns ?? '';
+  const before = await gdsSignature(runCypher, ns, log);
+  if (before !== null && scoredSignature.get(key) === before) {
+    log('spider', 'info', 'phase 3: GDS scores are current (the neurons, synapses and weights are the ones they were computed from), not recomputed');
+    return false;
+  }
+  log('spider', 'info', 'phase 3: pre-computing GDS scores');
+  const ok = await recomputeGDS(runCypher, log, ns);
+  if (ok && before !== null) scoredSignature.set(key, before);
+  else scoredSignature.delete(key);
+  return true;
+}
+
+function resetScoredSignatures() { scoredSignature.clear(); }
+
+// Returns true when all three scores were written, false when it was skipped or
+// any step failed (each failure is logged where it happens).
 async function recomputeGDS(runCypher, log, ns = null) {
   const countResult = await runCypher(`MATCH (n:Neuron) WHERE ${livePredicate('n')} RETURN count(n) AS count`, { ns }).catch(() => [{ count: 0 }]);
   const nodeCount = countResult[0]?.count?.low ?? countResult[0]?.count ?? 0;
   if (nodeCount < 10) {
     log('spider', 'info', `skipping GDS: only ${nodeCount} neurons`);
-    return;
+    return false;
   }
   // Unique graph name per run so overlapping Spider runs cannot collide on a shared GDS graph.
   const graphName = `undertow-graph-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  let ok = true;
+  const failed = (what) => (e) => { ok = false; log('spider', 'warn', `${what} failed: ${e.message}`); };
   try {
     // Cypher projection so only this namespace's sub-graph gets scored —
     // GDS scores must not flow across namespace boundaries.
@@ -61,17 +121,18 @@ async function recomputeGDS(runCypher, log, ns = null) {
         '${GDS_NODE_QUERY}',
         '${GDS_REL_QUERY}',
         { parameters: { ns: $ns } })
-    `, { ns }).catch(e => log('spider', 'warn', `GDS projection failed: ${e.message}`));
+    `, { ns }).catch(failed('GDS projection'));
     await runCypher(`CALL gds.pageRank.write('${graphName}', { writeProperty: 'pagerank', maxIterations: 20 })`)
-      .catch(e => log('spider', 'warn', `PageRank failed: ${e.message}`));
+      .catch(failed('PageRank'));
     await runCypher(`CALL gds.betweenness.write('${graphName}', { writeProperty: 'bridge_score' })`)
-      .catch(e => log('spider', 'warn', `Betweenness failed: ${e.message}`));
+      .catch(failed('Betweenness'));
     await runCypher(`CALL gds.louvain.write('${graphName}', { writeProperty: 'community_id' })`)
-      .catch(e => log('spider', 'warn', `Louvain failed: ${e.message}`));
+      .catch(failed('Louvain'));
   } finally {
     await runCypher(`CALL gds.graph.drop('${graphName}', false)`).catch(() => {});
   }
-  log('spider', 'info', 'GDS recomputed: pagerank, bridge_score, community_id');
+  if (ok) log('spider', 'info', 'GDS recomputed: pagerank, bridge_score, community_id');
+  return ok;
 }
 
 // A neuron is marked spidered after one pass whether or not that pass found it
@@ -117,7 +178,7 @@ async function findUnspidered({ runCypher, ns = null, log = () => {} }) {
 
 export { findUnspidered, orphanRetryDays, ORPHAN_RETRY_DAYS, ORPHAN_RETRY_MAX_DAYS };
 
-export { recomputeGDS, GDS_NODE_QUERY, GDS_REL_QUERY };
+export { recomputeGDS, recomputeGDSIfChanged, gdsSignature, resetScoredSignatures, GDS_NODE_QUERY, GDS_REL_QUERY };
 
 // --- Pruning ---
 //
@@ -526,8 +587,7 @@ Which of these candidates should be connected to the source? Only include meanin
 
     // --- Phase 3: GDS Score Pre-computation ---
     if (daemonConfig.precomputeGDS) {
-      log('spider', 'info', 'phase 3: pre-computing GDS scores');
-      await recomputeGDS(runCypher, log, ns);
+      await recomputeGDSIfChanged(runCypher, log, ns);
     }
 
     const elapsed = Date.now() - startTime;
