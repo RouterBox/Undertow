@@ -743,6 +743,19 @@ async function handleSummarize({ req_body, session, runCypher, callAnthropic, em
     }
   }
 
+  // An agent turn with nothing waiting for a verdict. With
+  // dreamer.agentTurnInsights false, the model is asked about an agent turn only
+  // when there is a flash or explicit feedback to judge: what an agent means to
+  // keep it writes on purpose (undertow_ingest). As with the repeated turn above,
+  // only the model call is left out and the downstream daemons are started.
+  // The default (true) sends every agent turn to the summarizer.
+  if (agentSession && getDaemonConfig('dreamer')?.agentTurnInsights === false
+    && evaluated.length === 0 && Object.keys(session.explicitFeedback || {}).length === 0) {
+    log('summarize', 'info', `summarize skipped: agent session ${who}, nothing is waiting for a verdict (dreamer.agentTurnInsights is false)`);
+    startDownstream();
+    return;
+  }
+
   // Claim the entries before the await: Stops for one session can overlap, and a
   // second Stop must not send the same entries to the judge while this one waits.
   for (const entry of evaluated) entry.judging = true;
