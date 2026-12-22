@@ -1,8 +1,5 @@
-// Two traces Dreamer used to leave out.
-// - An insight from a turn of unknown origin whose name a live or held neuron
-//   already has was skipped with no counter and no log line.
-// - A train-of-thought topic neuron carried no origin, so one written by an
-//   agent session could not be told from one written by a person's.
+// An insight from a turn of unknown origin whose name a live or held neuron
+// already has is counted and logged, not silently skipped.
 // Stubbed runCypher / callAnthropic; no Neo4j or network.
 
 import { test } from 'node:test';

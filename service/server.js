@@ -605,10 +605,10 @@ app.get('/undertow/patterns', async (req, res) => {
       `),
       // Recent trains of thought
       runCypher(`
-        MATCH path = (a:Neuron)-[:SYNAPSE {edge_type: 'temporal'}]->(b:Neuron)
-        WHERE a.created_at > datetime() - duration('P7D')
-        RETURN a.name AS from_topic, b.name AS to_topic, a.created_at AS when
-        ORDER BY a.created_at DESC LIMIT 20
+        MATCH (a:Neuron)-[s:SYNAPSE {edge_type: 'temporal'}]->(b:Neuron)
+        WHERE s.created_at > datetime() - duration('P7D')
+        RETURN a.name AS from_topic, b.name AS to_topic, s.created_at AS when
+        ORDER BY s.created_at DESC LIMIT 20
       `)
     ]);
 

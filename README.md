@@ -331,7 +331,7 @@ The less obvious keys:
 | `prowler.maxDeepResearchPerSession` | `2` | How many topics Prowler may research with Perplexity in one session. |
 | `keeper.agentRosters` | `[]` | URLs that list the agent sessions running now. A listed session is treated as an agent session: what it writes is held, not live. **With none configured, and no folder or session declared, every session is treated as a person's and writes to the live graph.** |
 | `keeper.agentRosterKinds` | `[]` | Empty: every session a roster lists is an agent. Not empty: a roster entry that has a `kind` counts only when its kind is listed here. |
-| `keeper.agentRosterUnreachable` | `"live"` | What a session is taken for while a roster does not answer and has never listed it. `"live"`: a person's, it writes as usual, and the insights and topic neurons its turns write are marked `origin_kind: "roster-unanswered"`. `"hold"`: unknown, its turns are held and its tool-event ingests dropped. |
+| `keeper.agentRosterUnreachable` | `"live"` | What a session is taken for while a roster does not answer and has never listed it. `"live"`: a person's, it writes as usual, and the insights its turns write are marked `origin_kind: "roster-unanswered"`. `"hold"`: unknown, its turns are held and its tool-event ingests dropped. |
 | `keeper.agentCwdPatterns` | `[]` | Case-insensitive substrings, either path separator. A session whose working directory contains one is an agent session, and stays one for the rest of the session. |
 | `reservedNamespaces` (top level) | `[]` | Namespaces no client request may name; such a request is refused. |
 

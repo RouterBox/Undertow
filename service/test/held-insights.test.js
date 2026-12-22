@@ -70,6 +70,12 @@ test('a declared human beats the cwd list but not a roster flag; a declaration c
   assert.deepEqual(await keeper.declareHuman(sid), { ok: true, reason: null });
   assert.deepEqual(keeper.sessionKind(sid, 'C:/work/RobotYard'), { kind: 'human', why: 'declared' }, 'a declaration for the session beats its folder');
   assert.equal(keeper.isAgentSession(sid, 'C:/work/RobotYard').agent, false, 'and its tool output is written');
+  const later = id('declared-then-listed');
+  keeper.recordPrompt(later, 'C:/work/elsewhere', 'conscious', 'hello from an ordinary folder');
+  assert.equal((await keeper.declareHuman(later)).ok, true);
+  assert.equal(keeper.isAgentSession(later, 'C:/work/RobotYard').agent, false);
+  keeper.setKind(later, null);
+  assert.equal(keeper.sessionKind(later).kind, 'agent', 'the listed folder it worked in is remembered once the declaration is cleared');
   keeper.markAgent(sid, 'worker');
   assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'flagged (worker)' }, 'a roster fact beats a declared human');
   assert.equal(keeper.setKind(sid, null), true);

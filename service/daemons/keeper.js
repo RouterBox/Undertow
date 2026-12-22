@@ -512,9 +512,11 @@ const keeper = {
     // the caller sends, so it can add a match but never take the ledger's away.
     // An earlier match counts while its pattern is still configured (removing
     // the pattern takes the session out again, like every other session).
+    const noted = noteAgentCwd(e, cwd);
     // A declaration of human is about this one session, so it beats the folder.
+    // The folder is still remembered, for when the declaration is cleared.
     if (e && e.declaredKind === 'human') return { agent: false, why: 'declared human' };
-    const p = noteAgentCwd(e, cwd) || agentCwdPattern(e && e.cwd)
+    const p = noted || agentCwdPattern(e && e.cwd)
       || (e && (config.agentCwdPatterns || []).includes(e.agentByCwd) ? e.agentByCwd : null);
     if (p) return { agent: true, why: `cwd matches "${p}"` };
     return { agent: false, why: 'not flagged' };
@@ -615,7 +617,7 @@ const keeper = {
    *   2. declared with setKind (POST /undertow/keeper {kind})
    *   3. cwd matches one of config.agentCwdPatterns: the default for a folder,
    *      which a declaration for the one session overrides
-   * (1 to 3 are isAgentSession. The rosters are asked by resolveAgent, which
+   * (isAgentSession answers from 1, a declaration of human, and 3. The rosters are asked by resolveAgent, which
    * is async: call it first wherever the answer matters.)
    * Anything else is human, which is the behaviour without this feature.
    * The first time a session is classed agent, one log line says by which rule.

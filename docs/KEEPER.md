@@ -276,7 +276,10 @@ prompts a few seconds apart look like a conversation whoever sends them.
    the directory list below, so a person can work in a folder their agents
    use: whatever starts the person's session declares it. The cost: any local
    program that can reach the service can declare a session that is on no
-   roster human. List agents on a roster where that matters.
+   roster human, and from then on that session writes live and may release held
+   neurons. List agents on a roster where that matters. A declaration lives in
+   the session's ledger entry, so it survives a restart and goes when the entry
+   expires (48 hours idle by default, four times that for a conscious session).
 3. **Its cwd contains an entry of `agentCwdPatterns`** (case-insensitive
    substrings). This is for an agent that is on no roster. Paths and patterns
    are compared in lower case with `/` for either separator and no trailing
@@ -284,7 +287,7 @@ prompts a few seconds apart look like a conversation whoever sends them.
    match the same folders. A match is remembered on the session's ledger
    entry: once any event of a session came from a listed folder, the session
    stays an agent session whatever folder its other events name, for as long
-   as that pattern is configured.
+   as that pattern is configured and the session is not declared human.
 
 **When a roster does not answer** and the session is on its last good list
 neither, nobody can say who the session is. `agentRosterUnreachable` decides
@@ -544,7 +547,8 @@ with verdict `used` or `useful` and a `session_id`. All of these must hold:
   `agentRosterUnreachable` says. A roster setting that holds no usable URL
   refuses every release until it is fixed;
 - the session is not an agent by declaration or by cwd (the request's `cwd`
-  or the one in the ledger: a match on either makes it an agent).
+  or the one in the ledger: a match on either makes it an agent, unless the
+  session was declared human).
 
 **With no roster configured, the first and the last rule are all there is to go
 on, and they decide.** On an install that marks agents only by folder or by
@@ -574,16 +578,17 @@ and the response gives the new name.
 
 The limit of this: `session_id` is whatever the caller sends over loopback
 HTTP, and so is a hook payload. The checks above raise the bar: they stop an
-agent releasing its own insight through ordinary tool use, an invented id, and
-a self-declaration. They do not stop a caller on the loopback interface that
-deliberately sends a real human session's id, or that forges hook payloads for
-an id of its own while the roster does not list it.
+agent releasing its own insight through ordinary tool use or an invented id,
+and, when a roster lists it, by declaring itself human. They do not stop a
+caller on the loopback interface that declares itself human while no roster
+lists it, that deliberately sends a real human session's id, or that forges
+hook payloads for an id of its own while the roster does not list it.
 
 **Not built:** nothing surfaces held neurons on its own, so one that nobody
 looks up stays held; there is no expiry or sweep of old held neurons yet; two
 insights about the same event are not detected as duplicates; and train of
-thought is unchanged, so an agent session's topics and temporal edges still go
-to the live graph with no origin recorded.
+thought links live neurons whoever the session is, so an agent session's
+temporal edges still go to the live graph with no origin recorded.
 
 ### The voluntary path is how automation participates
 

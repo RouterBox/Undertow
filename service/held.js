@@ -100,7 +100,8 @@ export async function isHeld({ runCypher, name = null, uid = null }) {
  *     release can simply be asked for again; a roster setting that was made
  *     but holds no usable URL refuses every release until it is fixed);
  *   - the session is not an agent by declaration or by its cwd (the request's
- *     cwd or the one in the ledger: a match on either makes it an agent).
+ *     cwd or the one in the ledger: a match on either makes it an agent, unless
+ *     the session was declared human).
  * With no roster configured the last two rules are all there is to go on, and
  * they decide: on an install that marks agents by cwd pattern or by
  * declaration only, any other hook-driven session is a person's and may

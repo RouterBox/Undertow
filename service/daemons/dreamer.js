@@ -986,7 +986,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // it (held.js). A session that declared its own namespace is already apart
   // from the live graph, so its insights stay in that namespace.
   const held = (agentSession && !ns) || holdAll;
-  // origin_kind of what this turn writes (new insights and topic neurons):
+  // origin_kind of what this turn writes (new insights):
   //   'agent'             an agent session
   //   'unknown'           held, because a roster did not answer (policy 'hold')
   //   'roster-unanswered' written live while a roster did not answer (policy
@@ -1160,7 +1160,9 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // A topic without a neuron gets none: it would be a name with no content,
   // which Janitor deletes. session.activeTopics (below) carries every topic
   // through the session either way. A failed link is logged and the turn goes on.
-  if (parsed.train_of_thought?.length > 1) {
+  // The model can return something other than a list: that is no train at all.
+  if (!Array.isArray(parsed.train_of_thought)) parsed.train_of_thought = [];
+  if (parsed.train_of_thought.length > 1) {
     const topics = parsed.train_of_thought;
     for (let i = 0; i < topics.length - 1; i++) {
       await runCypher(`
@@ -1168,8 +1170,10 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
           WHERE ${nsPredicate('a')}
           MATCH (b:Neuron {name: $tgt})
           WHERE ${nsPredicate('b')} AND a <> b
-          MERGE (a)-[s:SYNAPSE {edge_type: 'temporal'}]->(b)
-          ON CREATE SET s.weight = 0.5, s.context = 'Train of thought progression', s.created_at = datetime()
+          CREATE (a)-[:SYNAPSE {
+            weight: 0.5, edge_type: 'temporal',
+            context: 'Train of thought progression', created_at: datetime()
+          }]->(b)
         `, { src: topics[i], tgt: topics[i + 1], ns }).catch(e => log('summarize', 'warn', `train of thought link not written: ${e.message}`));
     }
     log('summarize', 'info', `train: ${topics.join(' → ')}`);

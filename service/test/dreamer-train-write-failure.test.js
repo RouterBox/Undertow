@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 
 import { handleSummarize } from '../daemons/dreamer.js';
 
-function harness({ failLink = false } = {}) {
+function harness({ failLink = false, train = ['kettle care', 'descaling routine'] } = {}) {
   const logs = [];
   let dismissals = 0;
   let creates = 0;
@@ -31,7 +31,7 @@ function harness({ failLink = false } = {}) {
     callAnthropic: async () => ({
       model: 'claude-sonnet-5-6',
       response: { stop_reason: 'end_turn', content: [{ text: JSON.stringify({
-        insights: [], updates: [], train_of_thought: ['kettle care', 'descaling routine'],
+        insights: [], updates: [], train_of_thought: train,
         flash_results: [{ flash_text: 'kettle flash', status: 'dismissed' }]
       }) }] }
     }),
@@ -59,4 +59,12 @@ test('topics are linked, no empty topic neuron is created, and the outcome is ap
   assert.equal(h.creates(), 0);
   assert.equal(h.dismissals(), 1);
   assert.ok(!h.logs.some(l => l.level === 'error'));
+});
+
+test('a train of thought that is not a list is ignored, and the flash outcome is still applied', async () => {
+  const h = harness({ train: 'kettle care then descaling' });
+  await handleSummarize(h.deps); // does not throw
+  assert.equal(h.links(), 0);
+  assert.equal(h.dismissals(), 1);
+  assert.deepEqual(h.deps.session.activeTopics, []);
 });
