@@ -63,22 +63,17 @@ test('a cwd on the agent list marks the session as agent, case-insensitively', (
   assert.equal(keeper.sessionKind(other).kind, 'human');
 });
 
-test('a declared human does not beat the cwd list or a roster flag; a declaration can be cleared, and anything else is rejected', async () => {
+test('a declared human beats the cwd list but not a roster flag; a declaration can be cleared, and anything else is rejected', async () => {
   const sid = id('declared');
   keeper.recordPrompt(sid, 'C:/work/RobotYard', 'conscious', 'hello there');
-  // An old declaration of human on a session in a listed directory: still an agent.
-  assert.equal(keeper.setKind(sid, 'human'), true);
-  assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'cwd matches "RobotYard"' }, 'the cwd list beats a declared human');
-  // And it cannot declare itself human: refused before any roster is asked.
-  const refused = await keeper.declareHuman(sid);
-  assert.equal(refused.ok, false);
-  assert.match(refused.reason, /agent session \(cwd matches "RobotYard"\).*cannot be declared human/);
-  const byRequestCwd = id('declared-req-cwd');
-  keeper.recordPrompt(byRequestCwd, 'C:/work/elsewhere', 'conscious', 'hello from elsewhere');
-  assert.equal((await keeper.declareHuman(byRequestCwd, undefined, 'C:/work/RobotYard/sub')).ok, false, 'the request cwd counts too');
+  assert.equal(keeper.sessionKind(sid).kind, 'agent', 'the folder is the default');
+  assert.deepEqual(await keeper.declareHuman(sid), { ok: true, reason: null });
+  assert.deepEqual(keeper.sessionKind(sid, 'C:/work/RobotYard'), { kind: 'human', why: 'declared' }, 'a declaration for the session beats its folder');
+  assert.equal(keeper.isAgentSession(sid, 'C:/work/RobotYard').agent, false, 'and its tool output is written');
   keeper.markAgent(sid, 'worker');
   assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'flagged (worker)' }, 'a roster fact beats a declared human');
   assert.equal(keeper.setKind(sid, null), true);
+  assert.equal((await keeper.declareHuman(sid)).ok, false, 'a listed session cannot be declared human');
   assert.equal(keeper.sessionKind(sid).why, 'flagged (worker)', 'still the flag');
   assert.equal(keeper.setKind(sid, 'robot'), false);
   const plain = id('declared-agent');

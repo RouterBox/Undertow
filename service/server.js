@@ -1214,7 +1214,7 @@ app.post('/undertow/keeper', async (req, res) => {
     log('keeper', 'info', `manual override: ${String(session_id).slice(0, 8)} → ${tier}`);
   }
   if (kind === 'human') {
-    const declared = await keeper.declareHuman(session_id, undefined, req.body.cwd);
+    const declared = await keeper.declareHuman(session_id);
     if (!declared.ok) {
       log('keeper', 'info', `manual declaration refused: ${String(session_id).slice(0, 8)} is not declared human`, { detail: declared.reason });
       return res.status(409).json({ error: declared.reason, session_id });
