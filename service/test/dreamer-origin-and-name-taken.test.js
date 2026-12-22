@@ -22,7 +22,7 @@ function harness({ reply, taken = [], ...flags }) {
       if (/RETURN n\.name LIMIT 1/.test(q) && taken.includes(p.name)) return [{ 'n.name': p.name }];
       return [];
     },
-    callAnthropic: async () => ({ model: 'claude-sonnet-5-5', response: { stop_reason: 'end_turn', content: [{ text: JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: [], ...reply }) }] } }),
+    callAnthropic: async () => ({ model: 'claude-sonnet-5-6', response: { stop_reason: 'end_turn', content: [{ text: JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: [], ...reply }) }] } }),
     embedNeuron: async () => {}, randomUUID: () => 'u',
     isDaemonEnabled: () => false, getDaemonConfig: () => ({}),
     wonder: {}, spider: {}, janitor: {}, prowler: {},

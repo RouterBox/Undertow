@@ -33,7 +33,7 @@ function harness({ entries = [], updates = [], insights = [], live = [], agentSe
     },
     callAnthropic: async (model, system, prompt) => {
       prompts.push(prompt);
-      return { model: 'claude-sonnet-5-5', response: { stop_reason: 'end_turn', content: [{ text: JSON.stringify({ insights, updates, train_of_thought: [], flash_results: [] }) }] } };
+      return { model: 'claude-sonnet-5-6', response: { stop_reason: 'end_turn', content: [{ text: JSON.stringify({ insights, updates, train_of_thought: [], flash_results: [] }) }] } };
     },
     embedNeuron: async () => {}, randomUUID: () => 'u',
     isDaemonEnabled: () => false, getDaemonConfig: () => ({}),

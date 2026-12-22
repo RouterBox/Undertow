@@ -29,7 +29,7 @@ function harness({ failLink = false } = {}) {
       return [];
     },
     callAnthropic: async () => ({
-      model: 'claude-sonnet-5-5',
+      model: 'claude-sonnet-5-6',
       response: { stop_reason: 'end_turn', content: [{ text: JSON.stringify({
         insights: [], updates: [], train_of_thought: ['kettle care', 'descaling routine'],
         flash_results: [{ flash_text: 'kettle flash', status: 'dismissed' }]

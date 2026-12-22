@@ -354,7 +354,7 @@ The service logs `DAEMON DEFAULTS NOT LOADED` or `DAEMON DEFAULTS DAMAGED` at ev
 
 ### 3. Summarize model
 
-Dreamer and Wonder default to `claude-sonnet-5-5` (it was `claude-sonnet-5` until 28 November 2026). If your API key, gateway or provider module does not serve that model, set `UNDERTOW_SUMMARIZE_MODEL` in `service/.env` to one it does. Only 429 and 529 answers fall back to another model. When the provider rejects the model id, calls with it return nothing, so turns are not summarized; the service log shows `MODEL CALL REJECTED` (at most once every 10 minutes per model), `/health` answers `degraded` and lists the model under `llm.failing`, and `GET /undertow/health` raises `LLM_DEGRADED`.
+Dreamer and Wonder default to `claude-sonnet-5-6` (`claude-sonnet-5-5` until 22 December 2026). If your API key, gateway or provider module does not serve that model, set `UNDERTOW_SUMMARIZE_MODEL` in `service/.env` to one it does. Only 429 and 529 answers fall back to another model. When the provider rejects the model id, calls with it return nothing, so turns are not summarized; the service log shows `MODEL CALL REJECTED` (at most once every 10 minutes per model), `/health` answers `degraded` and lists the model under `llm.failing`, and `GET /undertow/health` raises `LLM_DEGRADED`.
 
 ### 4. Agent sessions
 

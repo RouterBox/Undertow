@@ -8,7 +8,7 @@ import { mkdtempSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
-  DEFAULT_MODELS, resolveModel, shouldDisableThinking,
+  DEFAULT_MODELS, THINKING_ROOM, resolveModel, shouldDisableThinking,
   loadProvider, usesAnthropicProvider, callLLM,
 } from '../llm.js';
 
@@ -24,10 +24,10 @@ export async function createMessage(req) {
 test('resolveModel: default model ids', () => {
   assert.equal(resolveModel('query', {}), 'claude-haiku-5-5');
   assert.equal(resolveModel('ingest', {}), 'claude-haiku-5-5');
-  assert.equal(resolveModel('summarize', {}), 'claude-sonnet-5-5');
+  assert.equal(resolveModel('summarize', {}), 'claude-sonnet-5-6');
   assert.equal(resolveModel('fallback', {}), 'claude-haiku-5-5');
   assert.deepEqual({ ...DEFAULT_MODELS }, {
-    query: 'claude-haiku-5-5', ingest: 'claude-haiku-5-5', summarize: 'claude-sonnet-5-5',
+    query: 'claude-haiku-5-5', ingest: 'claude-haiku-5-5', summarize: 'claude-sonnet-5-6',
   });
 });
 
@@ -92,6 +92,13 @@ test('callLLM: disables thinking for haiku, puts text blocks first', async () =>
   assert.equal(seen[1].thinking, undefined);
   await callLLM('claude-sonnet-5-5', 'sys', 'user', 50, { provider });
   assert.deepEqual(seen[2].thinking, { type: 'between_tools' });
+  assert.equal(seen[2].effort, undefined);
+  // Sonnet 5.6 rejects both ways of turning thinking off: low effort and room for it instead.
+  for (const id of ['claude-sonnet-5-6', 'global.anthropic.claude-sonnet-5-6']) {
+    seen.length = 0;
+    await callLLM(id, 'sys', 'user', 50, { provider });
+    assert.deepEqual(seen[0], { model: id, system: 'sys', userContent: 'user', maxTokens: 50 + THINKING_ROOM, effort: 'low', thinking: undefined });
+  }
 });
 
 test('callLLM: non-retryable error returns null', async () => {

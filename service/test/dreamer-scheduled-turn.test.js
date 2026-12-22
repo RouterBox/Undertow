@@ -89,7 +89,7 @@ test('the second of two scheduled turns is judged on its own reply: its pursuit 
     },
     callAnthropic: async (model, system, prompt) => {
       prompts.push(prompt);
-      return { model: 'claude-sonnet-5-5', response: { content: [{ text: JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: [{ flash_text: flash, status: 'pursued' }] }) }] } };
+      return { model: 'claude-sonnet-5-6', response: { content: [{ text: JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: [{ flash_text: flash, status: 'pursued' }] }) }] } };
     },
     embedNeuron: async () => {}, randomUUID: () => 'u',
     isDaemonEnabled: () => false, getDaemonConfig: () => ({}),

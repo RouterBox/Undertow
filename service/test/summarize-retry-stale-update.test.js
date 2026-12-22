@@ -38,7 +38,7 @@ function harness({ connectionFailures, uidAtStop = 'v1', uidNow = 'v1' }) {
     },
     callAnthropic: async () => {
       if (failures-- > 0) throw new LLMConnectionError('Connection error.');
-      return { model: 'claude-sonnet-5-5', response: { stop_reason: 'end_turn', content: [{ text: JSON.stringify({ insights: [], updates: [UPDATE], train_of_thought: [], flash_results: [] }) }] } };
+      return { model: 'claude-sonnet-5-6', response: { stop_reason: 'end_turn', content: [{ text: JSON.stringify({ insights: [], updates: [UPDATE], train_of_thought: [], flash_results: [] }) }] } };
     },
     embedNeuron: async () => {}, randomUUID: () => 'u',
     isDaemonEnabled: () => false, getDaemonConfig: () => ({}),

@@ -25,7 +25,7 @@ function transcript(text) {
 }
 
 const GOOD = {
-  model: 'claude-sonnet-5-5',
+  model: 'claude-sonnet-5-6',
   response: {
     stop_reason: 'end_turn',
     content: [{ text: JSON.stringify({

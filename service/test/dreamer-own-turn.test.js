@@ -46,7 +46,7 @@ function harness({ transcript, entries }) {
     callAnthropic: async (model, system, prompt) => {
       prompts.push(prompt);
       const shown = entries.flatMap(e => e.flashes).filter(f => prompt.includes(f));
-      return { model: 'claude-sonnet-5-5', response: { content: [{ text: JSON.stringify({
+      return { model: 'claude-sonnet-5-6', response: { content: [{ text: JSON.stringify({
         insights: [], updates: [], train_of_thought: [], flash_results: shown.map(f => ({ flash_text: f, status: 'dismissed' }))
       }) }] } };
     },

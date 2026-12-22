@@ -221,7 +221,7 @@ Every model call goes through one module, `service/llm.js`. Defaults reproduce t
 | `UNDERTOW_LLM_PROVIDER_MODULE` | — | Path to an ESM module that replaces the provider (see below). Relative paths resolve from `service/`. When set, `ANTHROPIC_API_KEY` is no longer required. |
 | `UNDERTOW_QUERY_MODEL` | `claude-haiku-5-5` | Flash selection, session start, spider evaluations. |
 | `UNDERTOW_INGEST_MODEL` | `claude-haiku-5-5` | Gobble and the external / URL / file / historical ingestors. |
-| `UNDERTOW_SUMMARIZE_MODEL` | `claude-sonnet-5-5` | Dreamer turn summaries and Wonder's deep analysis. |
+| `UNDERTOW_SUMMARIZE_MODEL` | `claude-sonnet-5-6` | Dreamer turn summaries and Wonder's deep analysis. |
 | `UNDERTOW_FALLBACK_MODEL` | query model | Model used after repeated 429/529s. |
 | `ANTHROPIC_API_KEY` | — | Required for the built-in provider. |
 | `ANTHROPIC_WORKSPACE_ID` | — | Sent as `anthropic-workspace-id` (needed by identity-linked keys). |
@@ -231,13 +231,13 @@ Every model call goes through one module, `service/llm.js`. Defaults reproduce t
 ```js
 // my-provider.mjs
 export const name = 'my-provider'; // optional, shown in logs
-export async function createMessage({ model, system, userContent, maxTokens, thinking }) {
+export async function createMessage({ model, system, userContent, maxTokens, thinking, effort }) {
   const text = await callMyBackend({ model, system, prompt: userContent, maxTokens });
   return { content: [{ type: 'text', text }], stop_reason: 'end_turn' };
 }
 ```
 
-`thinking` is `undefined`, `{ type: 'disabled' }` or, for `claude-sonnet-5-5`, `{ type: 'between_tools' }`, and can be ignored by backends without a thinking mode. Throw an error with `status = 429` or `529` to get Undertow's built-in retry and model fallback. Throw an error with `connection = true` when the backend could not be reached at all (no HTTP reply), so a turn summary that failed that way is retried later instead of dropped. Any other error with a `status` ends the call (it returns nothing, and no other model is tried), and the status decides what `/health` reports: `400`, `401`, `402`, `403` or `404` marks the model failing until a call to it works (a wrong model id or key: `llm.failing`, status `degraded`); `413` or `422` rejects only that request and leaves the model's state unchanged; any other status counts the model as unreachable. An error with neither `status` nor `connection` also counts it as unreachable. Set the `UNDERTOW_*_MODEL` variables to model ids your backend understands.
+`thinking` is `undefined`, `{ type: 'disabled' }` or, for `claude-sonnet-5-5`, `{ type: 'between_tools' }`. `effort` is `'low'` for `claude-sonnet-5-6`, whose thinking cannot be turned off, and otherwise `undefined`. Both can be ignored by backends without a thinking mode. Throw an error with `status = 429` or `529` to get Undertow's built-in retry and model fallback. Throw an error with `connection = true` when the backend could not be reached at all (no HTTP reply), so a turn summary that failed that way is retried later instead of dropped. Any other error with a `status` ends the call (it returns nothing, and no other model is tried), and the status decides what `/health` reports: `400`, `401`, `402`, `403` or `404` marks the model failing until a call to it works (a wrong model id or key: `llm.failing`, status `degraded`); `413` or `422` rejects only that request and leaves the model's state unchanged; any other status counts the model as unreachable. An error with neither `status` nor `connection` also counts it as unreachable. Set the `UNDERTOW_*_MODEL` variables to model ids your backend understands.
 
 ### Local embeddings
 
