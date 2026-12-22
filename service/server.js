@@ -4,6 +4,8 @@ import { dirname, join } from 'path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, '.env') });
+import { applyConnectAttemptTimeout } from './connect-timeout.js';
+applyConnectAttemptTimeout();
 import express from 'express';
 import neo4j from 'neo4j-driver';
 import { callLLM, resolveModel, getProvider, usesAnthropicProvider, getLLMStatus, llmTrouble } from './llm.js';
