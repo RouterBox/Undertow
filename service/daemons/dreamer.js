@@ -805,10 +805,10 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // so and ask once more with room to finish, rather than drop the turn at the
   // parse below. The turns that hit the limit are the ones with the most in them.
   if (result?.response?.stop_reason === 'max_tokens') {
-    log('summarize', 'warn', `reply truncated at the ${SUMMARIZE_MAX_TOKENS}-token limit; retrying once with ${SUMMARIZE_RETRY_MAX_TOKENS}`);
+    log('summarize', 'warn', `reply truncated at the ${SUMMARIZE_MAX_TOKENS}-token reply limit; retrying once with ${SUMMARIZE_RETRY_MAX_TOKENS}`);
     result = await ask(SUMMARIZE_RETRY_MAX_TOKENS);
     if (!result || result.response?.stop_reason === 'max_tokens') {
-      log('summarize', 'error', result ? `reply truncated again at the ${SUMMARIZE_RETRY_MAX_TOKENS}-token limit: turn not summarized` : 'retry after a truncated reply failed: turn not summarized');
+      log('summarize', 'error', result ? `reply truncated again at the ${SUMMARIZE_RETRY_MAX_TOKENS}-token reply limit: turn not summarized` : 'retry after a truncated reply failed: turn not summarized');
       return;
     }
   }

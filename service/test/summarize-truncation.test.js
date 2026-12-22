@@ -60,7 +60,7 @@ test('a reply cut off at the limit is logged as truncated and asked for once mor
   assert.equal(h.calls[1].user, h.calls[0].user, 'the retry asks the same question');
   assert.equal(h.calls[1].system, h.calls[0].system);
   assert.equal(h.at('warn').length, 1);
-  assert.match(h.at('warn')[0], /truncated at the 2000-token limit; retrying once with 4000/);
+  assert.match(h.at('warn')[0], /truncated at the 2000-token reply limit; retrying once with 4000/);
   assert.equal(h.entry.judged, true, 'the retried reply is the one that is used');
   assert.deepEqual(h.at('error'), []);
 });
@@ -70,7 +70,7 @@ test('a reply cut off twice is given up loudly, after exactly one retry, and jud
   await handleSummarize(h.deps);
   assert.equal(h.calls.length, 2, 'one retry, not a loop');
   assert.equal(h.at('error').length, 1);
-  assert.match(h.at('error')[0], /truncated again at the 4000-token limit: turn not summarized/);
+  assert.match(h.at('error')[0], /truncated again at the 4000-token reply limit: turn not summarized/);
   assert.notEqual(h.entry.judged, true, 'the entry is left for the next Stop');
   assert.ok(!h.entry.judging, 'the claim on the entry is released');
 });
