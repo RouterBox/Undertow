@@ -1,8 +1,5 @@
-// Two traces Dreamer used to leave out.
-// - An insight from a turn of unknown origin whose name a live or held neuron
-//   already has was skipped with no counter and no log line.
-// - A train-of-thought topic neuron carried no origin, so one written by an
-//   agent session could not be told from one written by a person's.
+// An insight from a turn of unknown origin whose name a live or held neuron
+// already has is counted and logged, not silently skipped.
 // Stubbed runCypher / callAnthropic; no Neo4j or network.
 
 import { test } from 'node:test';
@@ -22,7 +19,7 @@ function harness({ reply, taken = [], ...flags }) {
       if (/RETURN n\.name LIMIT 1/.test(q) && taken.includes(p.name)) return [{ 'n.name': p.name }];
       return [];
     },
-    callAnthropic: async () => ({ model: 'claude-sonnet-5-5', response: { stop_reason: 'end_turn', content: [{ text: JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: [], ...reply }) }] } }),
+    callAnthropic: async () => ({ model: 'claude-sonnet-5-6', response: { stop_reason: 'end_turn', content: [{ text: JSON.stringify({ insights: [], updates: [], train_of_thought: [], flash_results: [], ...reply }) }] } }),
     embedNeuron: async () => {}, randomUUID: () => 'u',
     isDaemonEnabled: () => false, getDaemonConfig: () => ({}),
     wonder: {}, spider: {}, janitor: {}, prowler: {},
@@ -63,17 +60,3 @@ test("a person's insight whose name is taken is skipped as before: no counter, n
   assert.equal(heldCounters().skippedNameTaken - before, 0);
   assert.ok(!h.logs.some(l => /already has its name/.test(l.message)));
 });
-
-for (const [flags, kind] of [[{}, 'human'], [{ agentSession: true }, 'agent'], [{ holdUnknown: true }, 'unknown']]) {
-  test(`topic neurons record their origin: ${kind} session`, async () => {
-    const h = harness({ reply: { train_of_thought: ['kettle care', 'descaling routine'] }, ...flags });
-    await handleSummarize(h.deps);
-    const topics = h.created().filter(c => /node_type: 'topic'/.test(c.q));
-    assert.equal(topics.length, 2);
-    for (const t of topics) {
-      assert.match(t.q, /origin_session: \$originSession, origin_kind: \$originKind/);
-      assert.equal(t.p.originSession, 'session-1');
-      assert.equal(t.p.originKind, kind);
-    }
-  });
-}

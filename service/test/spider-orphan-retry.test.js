@@ -1,7 +1,7 @@
 // Spider retries a neuron that was marked spidered but never got an edge.
 //
 // Runs the real selection query against a real Neo4j, in a throwaway namespace
-// that is deleted afterwards. Needs NEO4J_PASS (NEO4J_URI / NEO4J_USER as the
+// that is deleted afterwards. Needs UNDERTOW_TEST_NEO4J_PASS (UNDERTOW_TEST_NEO4J_URI / UNDERTOW_TEST_NEO4J_USER as the
 // service reads them); skipped when no database is reachable.
 
 import { test, after } from 'node:test';
@@ -11,14 +11,15 @@ import neo4j from 'neo4j-driver';
 
 import { findUnspidered, ORPHAN_RETRY_DAYS } from '../daemons/spider.js';
 
-const PASS = process.env.NEO4J_PASS;
+// A test database of its own: never the NEO4J_* the service uses, which may be a live graph.
+const PASS = process.env.UNDERTOW_TEST_NEO4J_URI && process.env.UNDERTOW_TEST_NEO4J_PASS;
 const ns = `test-orphan-${randomUUID().slice(0, 8)}`;
 let driver;
 
 async function connect() {
   if (!PASS) return null;
-  const d = neo4j.driver(process.env.NEO4J_URI || 'bolt://127.0.0.1:7687',
-    neo4j.auth.basic(process.env.NEO4J_USER || 'neo4j', PASS), { connectionTimeout: 3000 });
+  const d = neo4j.driver(process.env.UNDERTOW_TEST_NEO4J_URI,
+    neo4j.auth.basic(process.env.UNDERTOW_TEST_NEO4J_USER || 'neo4j', PASS), { connectionTimeout: 3000 });
   try {
     await d.executeQuery('RETURN 1');
     return d;
@@ -36,7 +37,7 @@ after(async () => {
 
 test('selection: never-spidered first, then stale orphans; fresh orphans and connected neurons are left alone', async (t) => {
   driver = await connect();
-  if (!driver) return t.skip('no Neo4j reachable (set NEO4J_PASS to run)');
+  if (!driver) return t.skip('no Neo4j reachable (set UNDERTOW_TEST_NEO4J_URI and _PASS to run)');
   const runCypher = async (q, p = {}) => (await driver.executeQuery(q, p)).records.map(r => r.toObject());
 
   const stale = ORPHAN_RETRY_DAYS + 1;
@@ -66,7 +67,7 @@ test('selection: never-spidered first, then stale orphans; fresh orphans and con
 });
 
 test('a retried orphan that gets marked again drops out until the next window', async (t) => {
-  if (!driver) return t.skip('no Neo4j reachable (set NEO4J_PASS to run)');
+  if (!driver) return t.skip('no Neo4j reachable (set UNDERTOW_TEST_NEO4J_URI and _PASS to run)');
   const runCypher = async (q, p = {}) => (await driver.executeQuery(q, p)).records.map(r => r.toObject());
   // What Spider does at the end of a pass over a neuron.
   await runCypher(`MATCH (n:Neuron {name: 'orphan-stale', namespace: $ns}) SET n.spidered = true, n.spidered_at = datetime()`, { ns });
@@ -76,7 +77,7 @@ test('a retried orphan that gets marked again drops out until the next window', 
 });
 
 test('an orphan with a longer wait of its own is left alone until that wait is over', async (t) => {
-  if (!driver) return t.skip('no Neo4j reachable (set NEO4J_PASS to run)');
+  if (!driver) return t.skip('no Neo4j reachable (set UNDERTOW_TEST_NEO4J_URI and _PASS to run)');
   const runCypher = async (q, p = {}) => (await driver.executeQuery(q, p)).records.map(r => r.toObject());
   // Last pass 10 days ago: past the base wait, inside a 28-day one.
   await runCypher(`

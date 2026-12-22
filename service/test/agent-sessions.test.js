@@ -309,7 +309,7 @@ function dreamerHarness(extra = {}) {
     session: { activeTopics: [], pendingFlashes: [entry], explicitFeedback: {} },
     runCypher: async (q, p) => { calls.push({ q, p }); return []; },
     callAnthropic: async () => ({
-      model: 'claude-sonnet-5-5',
+      model: 'claude-sonnet-5-6',
       response: { content: [{ text: JSON.stringify({
         insights: [INSIGHT], updates: [UPDATE],
         train_of_thought: ['Topic one', 'Topic two'],
@@ -336,10 +336,11 @@ test('dreamer: from an agent session an insight with no durable kind is not writ
   assert.equal(h.wrote('Gate design'), false, 'no durable kind: not written');
   assert.equal(h.superseded(), false, 'no query touches the neuron an update named');
   assert.equal(h.pursued(), true, 'the flash result is still applied');
-  assert.equal(h.wrote('Topic one') && h.wrote('Topic two'), true, 'train of thought still runs');
+  assert.equal(h.wrote('Topic one') || h.wrote('Topic two'), false, 'a topic is not written as a neuron');
+  assert.ok(h.calls.some(c => c.p?.src === 'Topic one' && c.p?.tgt === 'Topic two'), 'train of thought still runs');
 
   const d = dreamerHarness();
-  d.deps.callAnthropic = async () => ({ model: 'claude-sonnet-5-5', response: { content: [{ text: JSON.stringify({ insights: [{ ...INSIGHT, kind: 'lesson' }], train_of_thought: [], flash_results: [] }) }] } });
+  d.deps.callAnthropic = async () => ({ model: 'claude-sonnet-5-6', response: { content: [{ text: JSON.stringify({ insights: [{ ...INSIGHT, kind: 'lesson' }], train_of_thought: [], flash_results: [] }) }] } });
   await handleSummarize({ ...d.deps, agentSession: true });
   const created = d.calls.filter(c => /CREATE \(n:Neuron/.test(c.q) && c.p?.name === 'Gate design');
   assert.equal(created.length, 1);

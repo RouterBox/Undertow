@@ -15,7 +15,7 @@ function harness({ cwd, currentProject } = {}) {
     session,
     runCypher: async (q, p) => { calls.push({ q, p }); return []; },
     callAnthropic: async () => ({
-      model: 'claude-sonnet-5-5',
+      model: 'claude-sonnet-5-6',
       response: { content: [{ text: JSON.stringify({
         insights: [{ name: 'Gate design', node_type: 'insight', flash_summary: 'One run at a time', body: 'Two sentences of body. Enough to pass.' }],
         updates: [], train_of_thought: ['gate design work', 'cooldown tuning'], flash_results: []
@@ -30,11 +30,11 @@ function harness({ cwd, currentProject } = {}) {
   return { deps, session, creates };
 }
 
-test('insight and topic neurons get the project derived from cwd', async () => {
+test('a new insight gets the project derived from cwd', async () => {
   const h = harness({ cwd: 'C:\\Work\\MyRepo' });
   await handleSummarize(h.deps);
   const created = h.creates();
-  assert.equal(created.length, 3, 'one insight and two topic neurons');
+  assert.equal(created.length, 1, 'the insight; topics are not written as neurons');
   for (const c of created) {
     assert.match(c.q, /project: \$project/);
     assert.equal(c.p.project, 'c:\\work\\myrepo');

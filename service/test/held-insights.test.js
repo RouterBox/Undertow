@@ -63,22 +63,23 @@ test('a cwd on the agent list marks the session as agent, case-insensitively', (
   assert.equal(keeper.sessionKind(other).kind, 'human');
 });
 
-test('a declared human does not beat the cwd list or a roster flag; a declaration can be cleared, and anything else is rejected', async () => {
+test('a declared human beats the cwd list but not a roster flag; a declaration can be cleared, and anything else is rejected', async () => {
   const sid = id('declared');
   keeper.recordPrompt(sid, 'C:/work/RobotYard', 'conscious', 'hello there');
-  // An old declaration of human on a session in a listed directory: still an agent.
-  assert.equal(keeper.setKind(sid, 'human'), true);
-  assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'cwd matches "RobotYard"' }, 'the cwd list beats a declared human');
-  // And it cannot declare itself human: refused before any roster is asked.
-  const refused = await keeper.declareHuman(sid);
-  assert.equal(refused.ok, false);
-  assert.match(refused.reason, /agent session \(cwd matches "RobotYard"\).*cannot be declared human/);
-  const byRequestCwd = id('declared-req-cwd');
-  keeper.recordPrompt(byRequestCwd, 'C:/work/elsewhere', 'conscious', 'hello from elsewhere');
-  assert.equal((await keeper.declareHuman(byRequestCwd, undefined, 'C:/work/RobotYard/sub')).ok, false, 'the request cwd counts too');
+  assert.equal(keeper.sessionKind(sid).kind, 'agent', 'the folder is the default');
+  assert.deepEqual(await keeper.declareHuman(sid), { ok: true, reason: null });
+  assert.deepEqual(keeper.sessionKind(sid, 'C:/work/RobotYard'), { kind: 'human', why: 'declared' }, 'a declaration for the session beats its folder');
+  assert.equal(keeper.isAgentSession(sid, 'C:/work/RobotYard').agent, false, 'and its tool output is written');
+  const later = id('declared-then-listed');
+  keeper.recordPrompt(later, 'C:/work/elsewhere', 'conscious', 'hello from an ordinary folder');
+  assert.equal((await keeper.declareHuman(later)).ok, true);
+  assert.equal(keeper.isAgentSession(later, 'C:/work/RobotYard').agent, false);
+  keeper.setKind(later, null);
+  assert.equal(keeper.sessionKind(later).kind, 'agent', 'the listed folder it worked in is remembered once the declaration is cleared');
   keeper.markAgent(sid, 'worker');
   assert.deepEqual(keeper.sessionKind(sid), { kind: 'agent', why: 'flagged (worker)' }, 'a roster fact beats a declared human');
   assert.equal(keeper.setKind(sid, null), true);
+  assert.equal((await keeper.declareHuman(sid)).ok, false, 'a listed session cannot be declared human');
   assert.equal(keeper.sessionKind(sid).why, 'flagged (worker)', 'still the flag');
   assert.equal(keeper.setKind(sid, 'robot'), false);
   const plain = id('declared-agent');
@@ -512,10 +513,10 @@ test('a match on an agent folder is remembered: ordinary folder first, agent fol
     assert.equal(r.ok, false, `release refused (cwd ${cwd})`);
     assert.match(r.reason, /agent session \(cwd matches "RobotYard"\)/);
   }
-  const d = await keeper.declareHuman(sid, undefined, undefined);
-  assert.equal(d.ok, false);
-  assert.match(d.reason, /it cannot be declared human/);
   assert.equal(keeper.sessionKind(sid).kind, 'agent', 'as the snapshot lists it');
+  // Until someone declares this one session human.
+  assert.equal((await keeper.declareHuman(sid)).ok, true);
+  assert.deepEqual(await canRelease(keeper, sid), { ok: true, reason: null });
   // The same when the agent folder is only ever named by a tool event (ingest), not a prompt.
   const byIngest = id('rel-sticky-ingest');
   hookSession(byIngest, '/srv/other/project');
@@ -612,14 +613,14 @@ test("Stop with a roster that does not answer: by default the turn is a person's
     await summarizeForTurn(h.deps, keeper);
     assert.deepEqual(h.prompts, [SUMMARIZE_SYSTEM_PROMPT]);
     const all = createdBy(h);
-    assert.equal(all.length, 3, 'one insight and two topic neurons');
+    assert.equal(all.length, 1, 'the insight; topics are not written as neurons');
     assert.ok(all.length >= 1 && all.every(p => p.ns === null), 'written to the live graph, nothing held');
     const after = heldCounters();
     assert.equal(after.heldOnUnknownTurns, before.heldOnUnknownTurns);
     assert.equal(after.heldWritten, before.heldWritten);
     assert.equal(keeper.isAgentSession(sid).agent, false, 'not flagged');
     // Nothing confirmed the session is a person's: what it wrote says so.
-    assert.ok(all.every(p => p.originKind === 'roster-unanswered'), 'insights and topic neurons carry the distinct origin');
+    assert.ok(all.every(p => p.originKind === 'roster-unanswered'), 'the insight carries the distinct origin');
 
     // A session declared human before the outage is not in doubt.
     const declared = id('stop-outage-live-declared');

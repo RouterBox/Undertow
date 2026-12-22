@@ -23,7 +23,7 @@ function harness(text) {
     req_body: { session_id: 's1' },
     session,
     runCypher: async (query) => { queries.push(query); return []; },
-    callAnthropic: async () => ({ model: 'claude-sonnet-5-5', response: { content: [{ type: 'text', text }], stop_reason: 'end_turn' } }),
+    callAnthropic: async () => ({ model: 'claude-sonnet-5-6', response: { content: [{ type: 'text', text }], stop_reason: 'end_turn' } }),
     embedNeuron: async () => { queries.push('embed'); }, randomUUID: () => 'u',
     isDaemonEnabled: () => false, getDaemonConfig: () => ({}),
     wonder: {}, spider: {}, janitor: {}, prowler: {},

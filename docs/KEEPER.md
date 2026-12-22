@@ -186,7 +186,7 @@ Independent of tiering, the write path gets a constitutional rule: **only
 
 - Every neuron records `origin_session`, `origin_tier` (feeds the planned
   Source/`DERIVED_FROM` provenance model). *Built so far:* the insights Dreamer
-  writes (new insights and topic neurons) record `origin_session` and
+  writes (new insights) record `origin_session` and
   `origin_kind`: `agent`, `human`, `unknown` (a turn held because a roster did
   not answer) or `roster-unanswered` (written live while a roster did not
   answer; see "When a roster does not answer"). Gobble's neurons and
@@ -242,17 +242,7 @@ other end is an agent.
 fact someone states, never inferred from how the session behaves: three varied
 prompts a few seconds apart look like a conversation whoever sends them.
 
-1. **Declared:** `POST /undertow/keeper {"session_id": "...", "kind": "agent"}`
-   (or `"human"`; `null` clears it). Declaring `human` beats neither the
-   directory list nor a roster: it is refused (HTTP 409, with the reason) when
-   the session's cwd is in `agentCwdPatterns`, when a roster lists the session,
-   when a roster does not answer, or when `agentRosters` is set but holds no
-   usable URL; and a session that is in a listed
-   directory or on a roster stays an agent whatever an earlier declaration
-   said. So an agent cannot declare itself human. The cost: a person who works
-   in a listed directory is treated as an agent there (their insights are held
-   under the durable-kinds rule) until the directory is taken off the list.
-2. **A roster lists the session id.** A roster is a URL that returns, as
+1. **A roster lists the session id.** It beats a declaration of `human`. A roster is a URL that returns, as
    JSON, the agent sessions that are running now. Whatever program starts
    your agent sessions (an orchestrator, a job runner, a CI system) can
    publish one; Undertow only reads it, with a plain `GET` and no headers of
@@ -279,6 +269,17 @@ prompts a few seconds apart look like a conversation whoever sends them.
    later roster outage does not un-flag the session. A roster that does not
    answer keeps counting with the last list it gave, so a session it listed a
    minute ago is still an agent while the program behind the roster restarts.
+2. **Declared:** `POST /undertow/keeper {"session_id": "...", "kind": "agent"}`
+   (or `"human"`; `null` clears it). Declaring `human` is refused (HTTP 409,
+   with the reason) when a roster lists the session, when a roster does not
+   answer, or when `agentRosters` is set but holds no usable URL. It does beat
+   the directory list below, so a person can work in a folder their agents
+   use: whatever starts the person's session declares it. The cost: any local
+   program that can reach the service can declare a session that is on no
+   roster human, and from then on that session writes live and may release held
+   neurons. List agents on a roster where that matters. A declaration lives in
+   the session's ledger entry, so it survives a restart and goes when the entry
+   expires (48 hours idle by default, four times that for a conscious session).
 3. **Its cwd contains an entry of `agentCwdPatterns`** (case-insensitive
    substrings). This is for an agent that is on no roster. Paths and patterns
    are compared in lower case with `/` for either separator and no trailing
@@ -286,7 +287,7 @@ prompts a few seconds apart look like a conversation whoever sends them.
    match the same folders. A match is remembered on the session's ledger
    entry: once any event of a session came from a listed folder, the session
    stays an agent session whatever folder its other events name, for as long
-   as that pattern is configured.
+   as that pattern is configured and the session is not declared human.
 
 **When a roster does not answer** and the session is on its last good list
 neither, nobody can say who the session is. `agentRosterUnreachable` decides
@@ -297,7 +298,7 @@ usable URL.
   ingests are written as usual, so a roster outage never costs a person their
   memory. The price: an agent session first seen during the outage writes live
   until the roster answers again. Nothing confirmed that such a turn was a
-  person's, so the new insights and topic neurons it writes carry
+  person's, so the new insights it writes carry
   `origin_kind: 'roster-unanswered'` instead of `'human'`, and can be found
   later:
 
@@ -546,7 +547,8 @@ with verdict `used` or `useful` and a `session_id`. All of these must hold:
   `agentRosterUnreachable` says. A roster setting that holds no usable URL
   refuses every release until it is fixed;
 - the session is not an agent by declaration or by cwd (the request's `cwd`
-  or the one in the ledger: a match on either makes it an agent).
+  or the one in the ledger: a match on either makes it an agent, unless the
+  session was declared human).
 
 **With no roster configured, the first and the last rule are all there is to go
 on, and they decide.** On an install that marks agents only by folder or by
@@ -576,16 +578,17 @@ and the response gives the new name.
 
 The limit of this: `session_id` is whatever the caller sends over loopback
 HTTP, and so is a hook payload. The checks above raise the bar: they stop an
-agent releasing its own insight through ordinary tool use, an invented id, and
-a self-declaration. They do not stop a caller on the loopback interface that
-deliberately sends a real human session's id, or that forges hook payloads for
-an id of its own while the roster does not list it.
+agent releasing its own insight through ordinary tool use or an invented id,
+and, when a roster lists it, by declaring itself human. They do not stop a
+caller on the loopback interface that declares itself human while no roster
+lists it, that deliberately sends a real human session's id, or that forges
+hook payloads for an id of its own while the roster does not list it.
 
 **Not built:** nothing surfaces held neurons on its own, so one that nobody
 looks up stays held; there is no expiry or sweep of old held neurons yet; two
 insights about the same event are not detected as duplicates; and train of
-thought is unchanged, so an agent session's topics and temporal edges still go
-to the live graph with no origin recorded.
+thought links live neurons whoever the session is, so an agent session's
+temporal edges still go to the live graph with no origin recorded.
 
 ### The voluntary path is how automation participates
 

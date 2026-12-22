@@ -4,7 +4,7 @@
 //
 // The gating tests stub the database. The criteria test runs the real statement
 // against a real Neo4j in a throwaway namespace, and is skipped when none is
-// reachable (set NEO4J_PASS to run it).
+// reachable (set UNDERTOW_TEST_NEO4J_URI and _PASS to run it).
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -121,14 +121,15 @@ test('the held namespace is never pruned', async () => {
 
 // --- against a real database ---
 
-const PASS = process.env.NEO4J_PASS;
+// A test database of its own: never the NEO4J_* the service uses, which may be a live graph.
+const PASS = process.env.UNDERTOW_TEST_NEO4J_URI && process.env.UNDERTOW_TEST_NEO4J_PASS;
 const ns = `test-prune-${randomUUID().slice(0, 8)}`;
 let driver;
 
 async function connect() {
   if (!PASS) return null;
-  const d = neo4j.driver(process.env.NEO4J_URI || 'bolt://127.0.0.1:7687',
-    neo4j.auth.basic(process.env.NEO4J_USER || 'neo4j', PASS), { connectionTimeout: 3000 });
+  const d = neo4j.driver(process.env.UNDERTOW_TEST_NEO4J_URI,
+    neo4j.auth.basic(process.env.UNDERTOW_TEST_NEO4J_USER || 'neo4j', PASS), { connectionTimeout: 3000 });
   try {
     await d.executeQuery('RETURN 1');
     return d;
@@ -146,7 +147,7 @@ after(async () => {
 
 test('only a neuron that meets every criterion is archived, and it is kept', async (t) => {
   driver = await connect();
-  if (!driver) return t.skip('no Neo4j reachable (set NEO4J_PASS to run)');
+  if (!driver) return t.skip('no Neo4j reachable (set UNDERTOW_TEST_NEO4J_URI and _PASS to run)');
   const runCypher = async (q, p = {}) => (await driver.executeQuery(q, p)).records.map(r => r.toObject());
 
   // Every neuron starts as one that qualifies; each "keep" then breaks one criterion.

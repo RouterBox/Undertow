@@ -17,15 +17,16 @@
 // UNDERTOW_LLM_PROVIDER_MODULE points at an ESM module (absolute path, or
 // relative to this service/ directory) that exports:
 //
-//   export async function createMessage({ model, system, userContent, maxTokens, thinking })
+//   export async function createMessage({ model, system, userContent, maxTokens, thinking, effort })
 //
 // and resolves to an Anthropic-Messages-shaped object:
 //
 //   { content: [{ type: 'text', text: '...' }], stop_reason?, usage? }
 //
 // `thinking` is undefined, { type: 'disabled' } or, for claude-sonnet-5-5,
-// { type: 'between_tools' } (see thinkingOff); providers without a
-// thinking concept can ignore it. To get the built-in retry/fallback, throw an
+// { type: 'between_tools' } (see thinkingOff). `effort` is 'low' for a model whose
+// thinking cannot be turned off (see alwaysThinks), else undefined. Providers
+// without a thinking concept can ignore both. To get the built-in retry/fallback, throw an
 // error with `status = 429` (rate limited) or `status = 529` (overloaded).
 // Any other error that carries an HTTP `status` ends the call: it returns
 // null, no other model is tried, and the error is logged and recorded (see
@@ -48,7 +49,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_MODELS = Object.freeze({
   query: 'claude-haiku-5-5',      // flash selection, evaluations, session start, spider
   ingest: 'claude-haiku-5-5',     // Gobble / external / URL / file / historical ingest
-  summarize: 'claude-sonnet-5-5', // Dreamer turn summaries, Wonder deep analysis
+  summarize: 'claude-sonnet-5-6', // Dreamer turn summaries, Wonder deep analysis
 });
 
 const ROLE_ENV = Object.freeze({
@@ -88,8 +89,19 @@ export function thinkingOff(model) {
   return baseModelId(model).startsWith('claude-sonnet-5-5') ? { type: 'between_tools' } : { type: 'disabled' };
 }
 
+/**
+ * Sonnet 5.6 answers a request that turns thinking off with a 400. It gets low
+ * effort instead, and THINKING_ROOM on top of the caller's max_tokens, because
+ * thinking counts toward that limit and would otherwise eat the reply.
+ */
+export function alwaysThinks(model) {
+  return baseModelId(model).startsWith('claude-sonnet-5-6');
+}
+export const THINKING_ROOM = 4096;
+
 /** Haiku 5.5, Sonnet 5 and Sonnet 5.5 think by default and burn small max_tokens budgets before writing any text. */
 export function shouldDisableThinking(model) {
+  if (alwaysThinks(model)) return false;
   const id = baseModelId(model);
   return id.startsWith('claude-haiku') || id.startsWith('claude-sonnet-5');
 }
@@ -106,11 +118,12 @@ export function createAnthropicProvider(env = process.env) {
   });
   return {
     name: 'anthropic',
-    createMessage({ model, system, userContent, maxTokens, thinking }) {
+    createMessage({ model, system, userContent, maxTokens, thinking, effort }) {
       return client.messages.create({
         model,
         max_tokens: maxTokens,
         ...(thinking ? { thinking } : {}),
+        ...(effort ? { output_config: { effort } } : {}),
         system,
         messages: [{ role: 'user', content: userContent }],
       });
@@ -366,7 +379,8 @@ export async function callLLM(model, system, userContent, maxTokens = 500, { log
         model: currentModel,
         system,
         userContent,
-        maxTokens,
+        maxTokens: alwaysThinks(currentModel) ? maxTokens + THINKING_ROOM : maxTokens,
+        ...(alwaysThinks(currentModel) ? { effort: 'low' } : {}),
         thinking: shouldDisableThinking(currentModel) ? thinkingOff(currentModel) : undefined,
       });
       const blocks = Array.isArray(message.content) ? message.content : [];

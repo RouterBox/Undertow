@@ -1,6 +1,6 @@
 // Spider does not recompute the GDS scores while the graph they were computed
 // from has not changed. Stubbed runCypher: no Neo4j needed, except for the last
-// test, which reads (never writes) a real one when NEO4J_PASS is set.
+// test, which reads (never writes) a real one when UNDERTOW_TEST_NEO4J_PASS is set.
 
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -107,10 +107,11 @@ test('each namespace has its own signature', async () => {
 // The signature query itself, on a real Neo4j with APOC. Read-only: it runs in
 // a namespace that holds nothing, and in a read transaction.
 test('the signature query runs on Neo4j and is the same twice', async (t) => {
-  const PASS = process.env.NEO4J_PASS;
-  if (!PASS) return t.skip('no Neo4j reachable (set NEO4J_PASS to run)');
-  const driver = neo4j.driver(process.env.NEO4J_URI || 'bolt://127.0.0.1:7687',
-    neo4j.auth.basic(process.env.NEO4J_USER || 'neo4j', PASS), { connectionTimeout: 3000 });
+  // A test database of its own: never the NEO4J_* the service uses, which may be a live graph.
+  const PASS = process.env.UNDERTOW_TEST_NEO4J_URI && process.env.UNDERTOW_TEST_NEO4J_PASS;
+  if (!PASS) return t.skip('no Neo4j reachable (set UNDERTOW_TEST_NEO4J_URI and _PASS to run)');
+  const driver = neo4j.driver(process.env.UNDERTOW_TEST_NEO4J_URI,
+    neo4j.auth.basic(process.env.UNDERTOW_TEST_NEO4J_USER || 'neo4j', PASS), { connectionTimeout: 3000 });
   try {
     const runCypher = async (q, p = {}) => (await driver.executeQuery(q, p, { routing: neo4j.routing.READ })).records.map(r => r.toObject());
     try { await runCypher('RETURN apoc.util.md5(["x"]) AS h'); } catch { return t.skip('no Neo4j with APOC reachable'); }

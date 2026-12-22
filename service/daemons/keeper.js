@@ -512,7 +512,11 @@ const keeper = {
     // the caller sends, so it can add a match but never take the ledger's away.
     // An earlier match counts while its pattern is still configured (removing
     // the pattern takes the session out again, like every other session).
-    const p = noteAgentCwd(e, cwd) || agentCwdPattern(e && e.cwd)
+    const noted = noteAgentCwd(e, cwd);
+    // A declaration of human is about this one session, so it beats the folder.
+    // The folder is still remembered, for when the declaration is cleared.
+    if (e && e.declaredKind === 'human') return { agent: false, why: 'declared human' };
+    const p = noted || agentCwdPattern(e && e.cwd)
       || (e && (config.agentCwdPatterns || []).includes(e.agentByCwd) ? e.agentByCwd : null);
     if (p) return { agent: true, why: `cwd matches "${p}"` };
     return { agent: false, why: 'not flagged' };
@@ -609,11 +613,11 @@ const keeper = {
    * Agent sessions keep their flashes; what Dreamer writes from them is held
    * apart (see docs/KEEPER.md, "Agent sessions"). It is a declared fact, never
    * inferred from behaviour. In order:
-   *   1. declared with setKind (POST /undertow/keeper {kind}); except that a
-   *      session a roster listed stays an agent even when declared human
-   *   2. flagged as an agent: an agent roster listed its id (markAgent)
-   *   3. cwd matches one of config.agentCwdPatterns
-   * (2 and 3 are isAgentSession. The rosters are asked by resolveAgent, which
+   *   1. flagged as an agent: an agent roster listed its id (markAgent)
+   *   2. declared with setKind (POST /undertow/keeper {kind})
+   *   3. cwd matches one of config.agentCwdPatterns: the default for a folder,
+   *      which a declaration for the one session overrides
+   * (isAgentSession answers from 1, a declaration of human, and 3. The rosters are asked by resolveAgent, which
    * is async: call it first wherever the answer matters.)
    * Anything else is human, which is the behaviour without this feature.
    * The first time a session is classed agent, one log line says by which rule.
@@ -623,10 +627,7 @@ const keeper = {
     const e = ledger.get(sessionId);
     // A roster's listing is a fact: it beats a declaration of human.
     if (e && e.agentFlag && e.declaredKind === 'human') return noteKind(e, sessionId, { kind: 'agent', why: `flagged (${e.agentFlag})` });
-    // So is the directory list: a session working in a listed directory is an
-    // agent session whatever an (old) declaration of human says.
     const a = keeper.isAgentSession(sessionId, cwd);
-    if (a.agent && e?.declaredKind === 'human') return noteKind(e, sessionId, { kind: 'agent', why: a.why });
     if (e && VALID_KINDS.has(e.declaredKind)) return noteKind(e, sessionId, { kind: e.declaredKind, why: 'declared' });
     if (a.agent) return noteKind(e, sessionId, { kind: 'agent', why: a.why });
     return { kind: 'human', why: 'default' };
@@ -642,9 +643,7 @@ const keeper = {
    * lists the session (it is an agent) or did not answer (it cannot be told).
    * Returns { ok, reason }.
    */
-  async declareHuman(sessionId, fetchImpl, cwd) {
-    const listed = keeper.isAgentSession(sessionId, cwd);
-    if (listed.agent) return { ok: false, reason: `this is an agent session (${listed.why}): it cannot be declared human` };
+  async declareHuman(sessionId, fetchImpl) {
     const roster = await keeper.askRoster(sessionId, fetchImpl, { strict: true });
     if (roster === 'agent' || roster === 'flagged') return { ok: false, reason: 'an agent roster lists this session: it is an agent session' };
     if (roster === 'unknown') return { ok: false, reason: 'an agent roster did not answer, so this session cannot be confirmed as human: try again' };

@@ -605,10 +605,10 @@ app.get('/undertow/patterns', async (req, res) => {
       `),
       // Recent trains of thought
       runCypher(`
-        MATCH path = (a:Neuron)-[:SYNAPSE {edge_type: 'temporal'}]->(b:Neuron)
-        WHERE a.created_at > datetime() - duration('P7D')
-        RETURN a.name AS from_topic, b.name AS to_topic, a.created_at AS when
-        ORDER BY a.created_at DESC LIMIT 20
+        MATCH (a:Neuron)-[s:SYNAPSE {edge_type: 'temporal'}]->(b:Neuron)
+        WHERE s.created_at > datetime() - duration('P7D')
+        RETURN a.name AS from_topic, b.name AS to_topic, s.created_at AS when
+        ORDER BY s.created_at DESC LIMIT 20
       `)
     ]);
 
@@ -1214,7 +1214,7 @@ app.post('/undertow/keeper', async (req, res) => {
     log('keeper', 'info', `manual override: ${String(session_id).slice(0, 8)} → ${tier}`);
   }
   if (kind === 'human') {
-    const declared = await keeper.declareHuman(session_id, undefined, req.body.cwd);
+    const declared = await keeper.declareHuman(session_id);
     if (!declared.ok) {
       log('keeper', 'info', `manual declaration refused: ${String(session_id).slice(0, 8)} is not declared human`, { detail: declared.reason });
       return res.status(409).json({ error: declared.reason, session_id });

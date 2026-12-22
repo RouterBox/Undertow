@@ -805,10 +805,10 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // so and ask once more with room to finish, rather than drop the turn at the
   // parse below. The turns that hit the limit are the ones with the most in them.
   if (result?.response?.stop_reason === 'max_tokens') {
-    log('summarize', 'warn', `reply truncated at the ${SUMMARIZE_MAX_TOKENS}-token limit; retrying once with ${SUMMARIZE_RETRY_MAX_TOKENS}`);
+    log('summarize', 'warn', `reply truncated at the ${SUMMARIZE_MAX_TOKENS}-token reply limit; retrying once with ${SUMMARIZE_RETRY_MAX_TOKENS}`);
     result = await ask(SUMMARIZE_RETRY_MAX_TOKENS);
     if (!result || result.response?.stop_reason === 'max_tokens') {
-      log('summarize', 'error', result ? `reply truncated again at the ${SUMMARIZE_RETRY_MAX_TOKENS}-token limit: turn not summarized` : 'retry after a truncated reply failed: turn not summarized');
+      log('summarize', 'error', result ? `reply truncated again at the ${SUMMARIZE_RETRY_MAX_TOKENS}-token reply limit: turn not summarized` : 'retry after a truncated reply failed: turn not summarized');
       return;
     }
   }
@@ -986,7 +986,7 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
   // it (held.js). A session that declared its own namespace is already apart
   // from the live graph, so its insights stay in that namespace.
   const held = (agentSession && !ns) || holdAll;
-  // origin_kind of what this turn writes (new insights and topic neurons):
+  // origin_kind of what this turn writes (new insights):
   //   'agent'             an agent session
   //   'unknown'           held, because a roster did not answer (policy 'hold')
   //   'roster-unanswered' written live while a roster did not answer (policy
@@ -1156,53 +1156,27 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
     log('summarize', 'warn', `${fromUpdates.size} of ${parsed.updates.length} update(s) not applied (the name given was not a listed neuron's, or no live neuron has it): ${parts.join('; ')}`);
   }
 
-  // Record train of thought. A topic neuron is written to the session's own
-  // graph whoever the session is (it is a label, not knowledge, and is not
-  // held), so it records its origin the way an insight does: which session
-  // wrote it and what kind of session that was. The flash entries are already closed above and
-  // their outcomes are applied below, so a failed topic write must not end the
-  // turn here: it is logged and the rest of the turn goes on.
-  if (parsed.train_of_thought?.length > 1) {
+  // Record train of thought: link consecutive topics that already are neurons.
+  // A topic without a neuron gets none: it would be a name with no content,
+  // which Janitor deletes. session.activeTopics (below) carries every topic
+  // through the session either way. A failed link is logged and the turn goes on.
+  // The model can return something other than a list: that is no train at all.
+  if (!Array.isArray(parsed.train_of_thought)) parsed.train_of_thought = [];
+  if (parsed.train_of_thought.length > 1) {
     const topics = parsed.train_of_thought;
-    try {
-      for (let i = 0; i < topics.length - 1; i++) {
-        // Ensure topic neurons exist
-        for (const topic of [topics[i], topics[i + 1]]) {
-          const exists = await runCypher(
-            `MATCH (n:Neuron {name: $name}) WHERE ${nsPredicate('n')} RETURN n.name LIMIT 1`,
-            { name: topic, ns }
-          );
-          if (exists.length === 0) {
-            await runCypher(`
-                CREATE (n:Neuron {
-                  uid: $uid, name: $name, node_type: 'topic', tier: 'T1_index',
-                  flash_summary: $name, body: '',
-                  source: 'conversation', decay_score: 50, base_score: 50,
-                  times_surfaced: 0, times_pursued: 0, times_dismissed: 0,
-                  created_at: datetime(), last_surfaced: datetime(),
-                  project: $project, namespace: $ns,
-                  origin_session: $originSession, origin_kind: $originKind
-                })
-              `, { name: topic, uid: randomUUID(), project, ns, originSession: session_id || null, originKind });
-          }
-        }
-
-        // Create temporal synapse
-        await runCypher(`
-            MATCH (a:Neuron {name: $src})
-            WHERE ${nsPredicate('a')}
-            MATCH (b:Neuron {name: $tgt})
-            WHERE ${nsPredicate('b')}
-            CREATE (a)-[:SYNAPSE {
-              weight: 0.5, edge_type: 'temporal',
-              context: 'Train of thought progression', created_at: datetime()
-            }]->(b)
-          `, { src: topics[i], tgt: topics[i + 1], ns }).catch(e => log('error', 'warn', e.message));
-      }
-      log('summarize', 'info', `train: ${topics.join(' → ')}`);
-    } catch (e) {
-      log('summarize', 'error', `train of thought not fully written: ${e.message}`);
+    for (let i = 0; i < topics.length - 1; i++) {
+      await runCypher(`
+          MATCH (a:Neuron {name: $src})
+          WHERE ${nsPredicate('a')}
+          MATCH (b:Neuron {name: $tgt})
+          WHERE ${nsPredicate('b')} AND a <> b
+          CREATE (a)-[:SYNAPSE {
+            weight: 0.5, edge_type: 'temporal',
+            context: 'Train of thought progression', created_at: datetime()
+          }]->(b)
+        `, { src: topics[i], tgt: topics[i + 1], ns }).catch(e => log('summarize', 'warn', `train of thought link not written: ${e.message}`));
     }
+    log('summarize', 'info', `train: ${topics.join(' → ')}`);
   }
 
   // Explicit feedback (POST /undertow/feedback) is ground truth and overrides Sonnet's
