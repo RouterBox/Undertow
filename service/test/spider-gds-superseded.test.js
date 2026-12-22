@@ -1,7 +1,7 @@
 // Spider's GDS projection must survive a superseded neuron that still has edges.
 //
 // The text check runs everywhere. The projection check needs a real Neo4j with
-// the GDS plugin: it runs when NEO4J_PASS is set (NEO4J_URI / NEO4J_USER as the
+// the GDS plugin: it runs when UNDERTOW_TEST_NEO4J_PASS is set (UNDERTOW_TEST_NEO4J_URI / UNDERTOW_TEST_NEO4J_USER as the
 // service reads them) and is skipped otherwise. It works in a throwaway
 // namespace and deletes what it created.
 
@@ -17,14 +17,15 @@ test('the relationship query leaves out edges that touch a superseded neuron', (
   assert.match(GDS_REL_QUERY, /a\.superseded IS NULL AND b\.superseded IS NULL/);
 });
 
-const PASS = process.env.NEO4J_PASS;
+// A test database of its own: never the NEO4J_* the service uses, which may be a live graph.
+const PASS = process.env.UNDERTOW_TEST_NEO4J_URI && process.env.UNDERTOW_TEST_NEO4J_PASS;
 const ns = `test-gds-${randomUUID().slice(0, 8)}`;
 let driver;
 
 async function connect() {
   if (!PASS) return null;
-  const d = neo4j.driver(process.env.NEO4J_URI || 'bolt://127.0.0.1:7687',
-    neo4j.auth.basic(process.env.NEO4J_USER || 'neo4j', PASS), { connectionTimeout: 3000 });
+  const d = neo4j.driver(process.env.UNDERTOW_TEST_NEO4J_URI,
+    neo4j.auth.basic(process.env.UNDERTOW_TEST_NEO4J_USER || 'neo4j', PASS), { connectionTimeout: 3000 });
   try {
     await d.executeQuery('CALL gds.version()');
     return d;
@@ -42,7 +43,7 @@ after(async () => {
 
 test('a projection with a superseded neuron that still has an edge does not fail', async (t) => {
   driver = await connect();
-  if (!driver) return t.skip('no Neo4j with GDS reachable (set NEO4J_PASS to run)');
+  if (!driver) return t.skip('no Neo4j with GDS reachable (set UNDERTOW_TEST_NEO4J_URI and _PASS to run)');
 
   const runCypher = async (q, p = {}) => (await driver.executeQuery(q, p)).records.map(r => r.toObject());
   // 12 live neurons in a ring, plus one superseded neuron still linked to the first.
