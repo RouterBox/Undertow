@@ -186,7 +186,7 @@ Independent of tiering, the write path gets a constitutional rule: **only
 
 - Every neuron records `origin_session`, `origin_tier` (feeds the planned
   Source/`DERIVED_FROM` provenance model). *Built so far:* the insights Dreamer
-  writes (new insights and topic neurons) record `origin_session` and
+  writes (new insights) record `origin_session` and
   `origin_kind`: `agent`, `human`, `unknown` (a turn held because a roster did
   not answer) or `roster-unanswered` (written live while a roster did not
   answer; see "When a roster does not answer"). Gobble's neurons and
@@ -242,17 +242,7 @@ other end is an agent.
 fact someone states, never inferred from how the session behaves: three varied
 prompts a few seconds apart look like a conversation whoever sends them.
 
-1. **Declared:** `POST /undertow/keeper {"session_id": "...", "kind": "agent"}`
-   (or `"human"`; `null` clears it). Declaring `human` beats neither the
-   directory list nor a roster: it is refused (HTTP 409, with the reason) when
-   the session's cwd is in `agentCwdPatterns`, when a roster lists the session,
-   when a roster does not answer, or when `agentRosters` is set but holds no
-   usable URL; and a session that is in a listed
-   directory or on a roster stays an agent whatever an earlier declaration
-   said. So an agent cannot declare itself human. The cost: a person who works
-   in a listed directory is treated as an agent there (their insights are held
-   under the durable-kinds rule) until the directory is taken off the list.
-2. **A roster lists the session id.** A roster is a URL that returns, as
+1. **A roster lists the session id.** It beats a declaration of `human`. A roster is a URL that returns, as
    JSON, the agent sessions that are running now. Whatever program starts
    your agent sessions (an orchestrator, a job runner, a CI system) can
    publish one; Undertow only reads it, with a plain `GET` and no headers of
@@ -279,6 +269,14 @@ prompts a few seconds apart look like a conversation whoever sends them.
    later roster outage does not un-flag the session. A roster that does not
    answer keeps counting with the last list it gave, so a session it listed a
    minute ago is still an agent while the program behind the roster restarts.
+2. **Declared:** `POST /undertow/keeper {"session_id": "...", "kind": "agent"}`
+   (or `"human"`; `null` clears it). Declaring `human` is refused (HTTP 409,
+   with the reason) when a roster lists the session, when a roster does not
+   answer, or when `agentRosters` is set but holds no usable URL. It does beat
+   the directory list below, so a person can work in a folder their agents
+   use: whatever starts the person's session declares it. The cost: any local
+   program that can reach the service can declare a session that is on no
+   roster human. List agents on a roster where that matters.
 3. **Its cwd contains an entry of `agentCwdPatterns`** (case-insensitive
    substrings). This is for an agent that is on no roster. Paths and patterns
    are compared in lower case with `/` for either separator and no trailing
@@ -297,7 +295,7 @@ usable URL.
   ingests are written as usual, so a roster outage never costs a person their
   memory. The price: an agent session first seen during the outage writes live
   until the roster answers again. Nothing confirmed that such a turn was a
-  person's, so the new insights and topic neurons it writes carry
+  person's, so the new insights it writes carry
   `origin_kind: 'roster-unanswered'` instead of `'human'`, and can be found
   later:
 

@@ -507,10 +507,10 @@ test('a match on an agent folder is remembered: ordinary folder first, agent fol
     assert.equal(r.ok, false, `release refused (cwd ${cwd})`);
     assert.match(r.reason, /agent session \(cwd matches "RobotYard"\)/);
   }
-  const d = await keeper.declareHuman(sid, undefined, undefined);
-  assert.equal(d.ok, false);
-  assert.match(d.reason, /it cannot be declared human/);
   assert.equal(keeper.sessionKind(sid).kind, 'agent', 'as the snapshot lists it');
+  // Until someone declares this one session human.
+  assert.equal((await keeper.declareHuman(sid)).ok, true);
+  assert.deepEqual(await canRelease(keeper, sid), { ok: true, reason: null });
   // The same when the agent folder is only ever named by a tool event (ingest), not a prompt.
   const byIngest = id('rel-sticky-ingest');
   hookSession(byIngest, '/srv/other/project');
@@ -607,14 +607,14 @@ test("Stop with a roster that does not answer: by default the turn is a person's
     await summarizeForTurn(h.deps, keeper);
     assert.deepEqual(h.prompts, [SUMMARIZE_SYSTEM_PROMPT]);
     const all = createdBy(h);
-    assert.equal(all.length, 3, 'one insight and two topic neurons');
+    assert.equal(all.length, 1, 'the insight; topics are not written as neurons');
     assert.ok(all.length >= 1 && all.every(p => p.ns === null), 'written to the live graph, nothing held');
     const after = heldCounters();
     assert.equal(after.heldOnUnknownTurns, before.heldOnUnknownTurns);
     assert.equal(after.heldWritten, before.heldWritten);
     assert.equal(keeper.isAgentSession(sid).agent, false, 'not flagged');
     // Nothing confirmed the session is a person's: what it wrote says so.
-    assert.ok(all.every(p => p.originKind === 'roster-unanswered'), 'insights and topic neurons carry the distinct origin');
+    assert.ok(all.every(p => p.originKind === 'roster-unanswered'), 'the insight carries the distinct origin');
 
     // A session declared human before the outage is not in doubt.
     const declared = id('stop-outage-live-declared');
