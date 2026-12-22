@@ -63,17 +63,3 @@ test("a person's insight whose name is taken is skipped as before: no counter, n
   assert.equal(heldCounters().skippedNameTaken - before, 0);
   assert.ok(!h.logs.some(l => /already has its name/.test(l.message)));
 });
-
-for (const [flags, kind] of [[{}, 'human'], [{ agentSession: true }, 'agent'], [{ holdUnknown: true }, 'unknown']]) {
-  test(`topic neurons record their origin: ${kind} session`, async () => {
-    const h = harness({ reply: { train_of_thought: ['kettle care', 'descaling routine'] }, ...flags });
-    await handleSummarize(h.deps);
-    const topics = h.created().filter(c => /node_type: 'topic'/.test(c.q));
-    assert.equal(topics.length, 2);
-    for (const t of topics) {
-      assert.match(t.q, /origin_session: \$originSession, origin_kind: \$originKind/);
-      assert.equal(t.p.originSession, 'session-1');
-      assert.equal(t.p.originKind, kind);
-    }
-  });
-}

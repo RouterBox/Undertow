@@ -336,7 +336,8 @@ test('dreamer: from an agent session an insight with no durable kind is not writ
   assert.equal(h.wrote('Gate design'), false, 'no durable kind: not written');
   assert.equal(h.superseded(), false, 'no query touches the neuron an update named');
   assert.equal(h.pursued(), true, 'the flash result is still applied');
-  assert.equal(h.wrote('Topic one') && h.wrote('Topic two'), true, 'train of thought still runs');
+  assert.equal(h.wrote('Topic one') || h.wrote('Topic two'), false, 'a topic is not written as a neuron');
+  assert.ok(h.calls.some(c => c.p?.src === 'Topic one' && c.p?.tgt === 'Topic two'), 'train of thought still runs');
 
   const d = dreamerHarness();
   d.deps.callAnthropic = async () => ({ model: 'claude-sonnet-5-5', response: { content: [{ text: JSON.stringify({ insights: [{ ...INSIGHT, kind: 'lesson' }], train_of_thought: [], flash_results: [] }) }] } });

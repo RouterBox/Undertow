@@ -1,7 +1,5 @@
-// A failed train-of-thought write does not lose the turn's flash outcomes. The
-// flash entries are closed (judged) before the writes run and the outcomes are
-// applied after them, so a throw from a topic write used to end the turn in
-// between: the entries were never judged again and the verdict was lost.
+// Train of thought links topics that already are neurons and creates none, and a
+// failed link does not lose the turn's flash outcomes, which are applied after it.
 // Stubbed runCypher / callAnthropic; no Neo4j or network.
 
 import { test } from 'node:test';
@@ -9,10 +7,11 @@ import assert from 'node:assert/strict';
 
 import { handleSummarize } from '../daemons/dreamer.js';
 
-function harness({ failOn }) {
+function harness({ failLink = false } = {}) {
   const logs = [];
   let dismissals = 0;
-  let topicCreates = 0;
+  let creates = 0;
+  let links = 0;
   const entry = {
     turn: Date.now(), flashes: ['kettle flash'], sourceNeurons: ['Kettle'],
     neuronDomains: { Kettle: true }, neuronDaemons: { Kettle: 'vector' }
@@ -22,11 +21,11 @@ function harness({ failOn }) {
     session: { activeTopics: [], pendingFlashes: [entry] },
     runCypher: async (q) => {
       if (/times_dismissed = n\.times_dismissed \+ 1/.test(q)) dismissals++;
-      const topicCreate = /CREATE \(n:Neuron \{/.test(q) && /node_type: 'topic'/.test(q);
-      const topicExists = /MATCH \(n:Neuron \{name: \$name\}\)/.test(q) && /RETURN n\.name LIMIT 1/.test(q);
-      if (failOn === 'create' && topicCreate) throw new Error('write failed');
-      if (failOn === 'exists' && topicExists) throw new Error('read failed');
-      if (topicCreate) topicCreates++;
+      if (/CREATE \(n:Neuron/.test(q)) creates++;
+      if (/edge_type: 'temporal'/.test(q)) {
+        links++;
+        if (failLink) throw new Error('write failed');
+      }
       return [];
     },
     callAnthropic: async () => ({
@@ -41,24 +40,23 @@ function harness({ failOn }) {
     wonder: {}, spider: {}, janitor: {}, prowler: {},
     log: (endpoint, level, message) => logs.push({ endpoint, level, message })
   };
-  return { deps, entry, logs, dismissals: () => dismissals, topicCreates: () => topicCreates };
+  return { deps, entry, logs, dismissals: () => dismissals, creates: () => creates, links: () => links };
 }
 
-for (const failOn of ['create', 'exists']) {
-  test(`a topic ${failOn === 'create' ? 'write' : 'lookup'} that throws is logged, and the flash outcome is still applied`, async () => {
-    const h = harness({ failOn });
-    await handleSummarize(h.deps); // does not throw
-    assert.equal(h.entry.judged, true);
-    assert.equal(h.dismissals(), 1, 'the dismissal the judge returned is applied');
-    assert.ok(h.logs.some(l => l.endpoint === 'summarize' && l.level === 'error' && /^train of thought not fully written: /.test(l.message)));
-    assert.deepEqual(h.deps.session.activeTopics, ['kettle care', 'descaling routine'], 'the session still gets its topics');
-  });
-}
+test('a link that throws is logged, and the flash outcome is still applied', async () => {
+  const h = harness({ failLink: true });
+  await handleSummarize(h.deps); // does not throw
+  assert.equal(h.entry.judged, true);
+  assert.equal(h.dismissals(), 1, 'the dismissal the judge returned is applied');
+  assert.ok(h.logs.some(l => l.endpoint === 'summarize' && l.level === 'warn' && /^train of thought link not written: /.test(l.message)));
+  assert.deepEqual(h.deps.session.activeTopics, ['kettle care', 'descaling routine'], 'the session still gets its topics');
+});
 
-test('with no failure the topics are written and the outcome applied', async () => {
-  const h = harness({});
+test('topics are linked, no empty topic neuron is created, and the outcome is applied', async () => {
+  const h = harness();
   await handleSummarize(h.deps);
-  assert.equal(h.topicCreates(), 2);
+  assert.equal(h.links(), 1);
+  assert.equal(h.creates(), 0);
   assert.equal(h.dismissals(), 1);
   assert.ok(!h.logs.some(l => l.level === 'error'));
 });
