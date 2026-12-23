@@ -53,7 +53,7 @@ test('impulse: the main vector search and each sub-query search filter to live b
   assert.equal(main.length, 1);
   assertOverfetchThenCap(main[0].q, 25);
   assert.ok(main[0].q.indexOf('LIMIT 25') < main[0].q.indexOf('liveDecay'), 'capped before decay scoring');
-  assert.match(main[0].q, /ORDER BY score DESC LIMIT 8/, 'final limit unchanged');
+  assert.doesNotMatch(main[0].q, /liveDecay >/, 'a faded memory is still found');
 
   const sub = calls.filter(c => /'subquery' AS daemon/.test(c.q) && /queryNodes/.test(c.q));
   assert.equal(sub.length, 2);

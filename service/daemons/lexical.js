@@ -53,7 +53,7 @@ function bm25(queryTokens, d, idx) {
 }
 
 /**
- * BM25 top candidates, decay-scored like the other daemons.
+ * BM25 top candidates, best first. `liveDecay` (0-100) is how fresh each one is.
  * Returns [{ name, flash, type, score, daemon: 'lexical', community_id, project }]
  */
 export async function lexicalSearch({ prompt, runCypher, k = 8, ns = null }) {
@@ -76,7 +76,6 @@ export async function lexicalSearch({ prompt, runCypher, k = 8, ns = null }) {
          CASE n.tier WHEN 'T1_index' THEN 0.005 WHEN 'T2_working' THEN 0.02 ELSE 0.05 END AS lambda,
          duration.inDays(n.last_surfaced, datetime()).days AS daysSince
     WITH n, n.base_score * exp(-lambda * daysSince) AS liveDecay
-    WHERE liveDecay > 10
     RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
            n.community_id AS community_id, n.project AS project, liveDecay,
            toString(n.event_date) AS event_date
@@ -89,7 +88,7 @@ export async function lexicalSearch({ prompt, runCypher, k = 8, ns = null }) {
     if (!r) continue;
     out.push({
       name: r.name, flash: r.flash, type: r.type,
-      score: (s.bm25 / maxBm25) * (Number(r.liveDecay) / 100.0),
+      score: s.bm25 / maxBm25, liveDecay: Number(r.liveDecay),
       daemon: 'lexical', community_id: r.community_id, project: r.project,
       event_date: r.event_date || null,
     });

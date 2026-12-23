@@ -35,7 +35,7 @@ test('every decay-scored retrieval query measures age in total days', async () =
   const sent = [...await queriesSent({ withEmbedding: true }), ...await queriesSent({ withEmbedding: false })];
   const decayQueries = sent.filter(q => /AS daysSince/.test(q));
   const daemons = new Set(decayQueries.map(q => q.match(/'([a-z-]+)' AS daemon/)?.[1]));
-  assert.deepEqual([...daemons].sort(), ['graph', 'graph-query', 'keyword', 'temporal', 'vector'], 'all five decay-scored daemons ran');
+  assert.deepEqual([...daemons].sort(), ['graph', 'graph-query', 'keyword', 'vector'], 'all four decay-scored daemons ran');
   for (const q of decayQueries) {
     assert.match(q, /duration\.inDays\(\w+\.last_surfaced, datetime\(\)\)\.days AS daysSince/);
   }
@@ -44,11 +44,10 @@ test('every decay-scored retrieval query measures age in total days', async () =
   }
 });
 
-test('every search that scores a neuron returns its project, so project scoring sees it', async () => {
-  // A prompt with more than two keywords, so the contradiction search runs too.
+test('every search that scores a neuron returns its project, so its project is known when it is judged', async () => {
   const sent = [...await queriesSent({ withEmbedding: true }), ...await queriesSent({ withEmbedding: false })];
   const byDaemon = new Map(sent.map(q => [q.match(/'([a-z-]+)' AS daemon/)?.[1], q]).filter(([name]) => name));
-  assert.deepEqual([...byDaemon.keys()].sort(), ['contradiction', 'graph', 'graph-query', 'keyword', 'temporal', 'vector']);
+  assert.deepEqual([...byDaemon.keys()].sort(), ['graph', 'graph-query', 'keyword', 'vector']);
   for (const [daemon, q] of byDaemon) {
     const alias = /MATCH \(seed:Neuron|MATCH \(start:Neuron/.test(q) ? 'related' : 'n';
     assert.ok(q.slice(q.lastIndexOf('RETURN')).includes(`${alias}.project AS project`), `${daemon} returns the project of the neuron it returns`);

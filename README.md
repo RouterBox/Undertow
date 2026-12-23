@@ -49,7 +49,7 @@ And it holds its own on the filing-cabinet tests too: **74.2% on LoCoMo** under 
 |---|---|---|
 | **Trigger** | Agent decides to search | Fires on every prompt, automatically |
 | **Storage** | Vector database (flat) | Neo4j graph (relational, weighted, decaying) |
-| **Retrieval** | Similarity search | Multiple parallel daemons: semantic, graph traversal, temporal, contradiction |
+| **Retrieval** | Similarity search | Semantic and word search combined, plus graph traversal |
 | **Learning** | Static | Pursuit/dismissal feedback — useful memories get stronger, noise fades |
 | **Architecture** | Inside the agent | *Beneath* the agent — infrastructure, not a feature |
 | **Cross-session** | Reset or explicit export | Persistent graph, continuous across all sessions |
@@ -100,7 +100,7 @@ Known limits of the turn judgement:
 - In `both` mode each raw line is judged like a flash, and a neuron can be counted as shown twice in a session (see "Not shown twice" above).
 
 ### Decay (Forgetting)
-Old, untouched memories naturally decay. T1 memories (core identity, preferences) decay slowly (~139 day half-life). T3 archive memories decay quickly (~14 days). Pursuit resets the clock. This prevents graph bloat and keeps flashes relevant.
+Old, untouched memories naturally decay. T1 memories (core identity, preferences) decay slowly (~139 day half-life). T3 archive memories decay quickly (~14 days). Pursuit resets the clock. Decay only nudges recall: a faded memory that fits the prompt is still found.
 
 ---
 
@@ -220,6 +220,7 @@ Every model call goes through one module, `service/llm.js`. Defaults reproduce t
 | `UNDERTOW_LLM_BASE_URL` | SDK default | Passed to the Anthropic SDK as `baseURL` (proxies, gateways, compatible endpoints). |
 | `UNDERTOW_LLM_PROVIDER_MODULE` | — | Path to an ESM module that replaces the provider (see below). Relative paths resolve from `service/`. When set, `ANTHROPIC_API_KEY` is no longer required. |
 | `UNDERTOW_QUERY_MODEL` | `claude-haiku-5-5` | Flash selection, session start, spider evaluations. |
+| `UNDERTOW_PICK_MODEL` | query model | Curated mode only: chooses which memories to show. A larger model shows fewer unrelated ones, for a slower and dearer prompt; measure it with `eval-recall.js run --pick`. |
 | `UNDERTOW_INGEST_MODEL` | `claude-haiku-5-5` | Gobble and the external / URL / file / historical ingestors. |
 | `UNDERTOW_SUMMARIZE_MODEL` | `claude-sonnet-5-6` | Dreamer turn summaries and Wonder's deep analysis. |
 | `UNDERTOW_FALLBACK_MODEL` | query model | Model used after repeated 429/529s. |

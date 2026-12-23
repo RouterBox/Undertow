@@ -24,7 +24,7 @@ She doesn't rush. She doesn't need to. The agent waits for no one, but when the 
 
 **The Electric Reflex**
 
-Impulse fires the moment you speak. It's the reflex arc of the subconscious -- prompt in, flashes out, in under 5 seconds. Vector search, graph traversal, temporal matching, contradiction detection, all running in parallel like neural pathways lighting up.
+Impulse fires the moment you speak. It's the reflex arc of the subconscious -- prompt in, flashes out, in under 5 seconds. Vector search, word search and graph traversal, all running in parallel like neural pathways lighting up.
 
 Impulse doesn't think deeply. It reacts. It finds. It scores. Then it hands the candidates to Haiku, who decides what's worth saying out loud. Most of the time, Haiku says nothing. Silence is accuracy.
 

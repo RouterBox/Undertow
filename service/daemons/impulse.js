@@ -5,6 +5,7 @@ import { resolveModel } from '../llm.js';
 import neo4j from 'neo4j-driver';
 import { createHash } from 'crypto';
 import { lexicalSearch } from './lexical.js';
+import { fuse, MAX_CANDIDATES, MAX_CURATED_CANDIDATES } from './rank.js';
 import { nsPredicate, livePredicate, vectorTopK } from '../namespaces.js';
 import { parseCuratedSelection, formatCuratedBlock, MAX_CURATED_PICKS } from './curated.js';
 
@@ -92,10 +93,11 @@ const QUERY_SYSTEM_PROMPT_CURATED = `You are Undertow, a subconscious memory dae
 THRESHOLD: Most of the time, the right answer is NOTHING. Select none unless a candidate would genuinely change how the agent approaches the current prompt. Silence is accuracy, not failure.
 
 When you DO select:
-1. Prioritize NON-OBVIOUS connections. The agent will find the obvious things itself.
+1. Select a memory only if the agent would give a better or more correct answer to THIS prompt, or avoid a mistake, because it had it. Sharing a subject or words with the prompt is not enough: leave those out.
 2. CONTRADICTION CHECK: If a stored fact conflicts with what the prompt assumes, that candidate is always worth selecting.
 3. Select at most ${MAX_CURATED_PICKS} candidates. One is usually enough. Zero is often best.
-4. "why" is at most 12 words: why this memory matters to THIS prompt. It states relevance, not advice.
+4. Many prompts (a greeting, "go ahead", a question about the world, a self-contained request) have no memory worth selecting.
+5. "why" is at most 12 words: why this memory matters to THIS prompt. It states relevance, not advice.
 
 SURFACE, DON'T COACH. You report what is true or remembered. Never tell the agent what tone, voice, style, or persona to adopt. Never speculate about the agent's identity or the user's intent. You are the Id: you surface material, you do not direct the response.
 
@@ -254,8 +256,8 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
     log('query', 'info', `keyword fallback: ${keywords.slice(0, 8).join(', ')}`);
   }
 
-  // Run Neo4j daemon queries in parallel (with live decay scoring)
-  const [keywordResults, graphResults, temporalResults, contradictionResults] = await Promise.all([
+  // Run Neo4j daemon queries in parallel
+  const [keywordResults, graphResults] = await Promise.all([
     // Vector daemon (primary) or keyword daemon (fallback)
     promptEmbedding
       ? runCypher(`
@@ -270,12 +272,11 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
                duration.inDays(n.last_surfaced, datetime()).days AS daysSince
           WITH n, vectorScore,
                n.base_score * exp(-lambda * daysSince) AS liveDecay
-          WHERE liveDecay > 10
           RETURN n.uid AS uid, n.name AS name, n.flash_summary AS flash, n.node_type AS type,
-                 vectorScore * (liveDecay / 100.0) AS score,
+                 vectorScore AS score, liveDecay,
                  'vector' AS daemon, n.community_id AS community_id,
                  n.project AS project, toString(n.event_date) AS event_date
-          ORDER BY score DESC LIMIT 8
+          ORDER BY score DESC
         `, { embedding: promptEmbedding, ns }).catch(e => { log('query', 'warn', `vector search failed: ${e.message}`); return []; })
       : runCypher(`
         UNWIND $keywords AS keyword
@@ -325,41 +326,6 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
                  'graph' AS daemon, related.project AS project
           ORDER BY score DESC LIMIT 5
         `, { topics: session.activeTopics.slice(0, 5), ns }).catch(() => [])
-      : Promise.resolve([]),
-
-    // Temporal daemon: recent episodes with decay
-    runCypher(`
-        MATCH (n:Neuron)
-        WHERE n.node_type = 'episode' AND ${livePredicate('n')}
-        WITH n,
-             CASE n.tier
-               WHEN 'T1_index' THEN 0.005
-               WHEN 'T2_working' THEN 0.02
-               ELSE 0.05
-             END AS lambda,
-             duration.inDays(n.last_surfaced, datetime()).days AS daysSince
-        WITH n, n.base_score * exp(-lambda * daysSince) AS liveDecay
-        WHERE liveDecay > 15
-        RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
-               liveDecay / 100.0 AS score, 'temporal' AS daemon,
-               n.project AS project, toString(n.event_date) AS event_date
-        ORDER BY n.last_surfaced DESC LIMIT 3
-      `, { ns }).catch(() => []),
-
-    // Contradiction daemon: find facts that might conflict with the prompt
-    keywords.length > 2
-      ? runCypher(`
-          UNWIND $keywords AS keyword
-          MATCH (n:Neuron)
-          WHERE n.node_type IN ['fact', 'insight', 'decision']
-          AND ${livePredicate('n')}
-          AND toLower(n.flash_summary) CONTAINS keyword
-          WITH n, count(DISTINCT keyword) AS hits
-          WHERE hits >= 1
-          RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
-                 0.5 AS score, 'contradiction' AS daemon, n.project AS project
-          ORDER BY hits DESC LIMIT 3
-        `, { keywords, ns }).catch(() => [])
       : Promise.resolve([])
   ]);
 
@@ -367,7 +333,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
   // (eval 2026-09-01: lexical beat summary-only vectors on literal queries)
   let lexicalResults = [];
   try {
-    lexicalResults = await lexicalSearch({ prompt, runCypher, ns });
+    lexicalResults = await lexicalSearch({ prompt, runCypher, ns, k: 25 });
     if (lexicalResults.length) log('query', 'info', `lexical hits: ${lexicalResults.length}`);
   } catch (e) {
     log('query', 'warn', `lexical daemon error: ${e.message}`);
@@ -463,25 +429,23 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
     }
   }
 
-  // Combine and deduplicate results — wonder first (pre-warmed), then reactive daemons
-  const allResults = [...wonderResults, ...keywordResults, ...lexicalResults, ...subqueryResults, ...expansionResults, ...graphResults, ...temporalResults, ...contradictionResults, ...researchResults];
-  const seen = new Set();
-  let unique = allResults.filter(r => {
-    if (seen.has(r.name)) return false;
-    seen.add(r.name);
-    return true;
-  });
+  // One order over everything found: the two direct searches of the prompt lead,
+  // memories reached another way add to them.
+  const lists = [
+    { rows: keywordResults, weight: 2 },
+    { rows: lexicalResults, weight: 1 },
+    { rows: wonderResults, weight: 1 },
+    { rows: subqueryResults, weight: 0.5 },
+    { rows: expansionResults, weight: 0.5 },
+    { rows: graphResults, weight: 0.5 },
+    { rows: researchResults, weight: 0.5 },
+  ];
+  const allResults = lists.flatMap(l => l.rows);
+  let unique = fuse(lists);
 
-  // Domain scoring: boost same-project neurons, mark cross-project ones
+  // Which memories belong to another project: used when a flash is judged.
   if (session.currentProject) {
-    for (const r of unique) {
-      r.inProject = isNeuronInProject(r, session.currentProject);
-      if (r.inProject) {
-        r.score = (r.score || 0) * 1.5;
-      } else {
-        r.score = (r.score || 0) * 0.6;
-      }
-    }
+    for (const r of unique) r.inProject = isNeuronInProject(r, session.currentProject);
   }
 
   // Diversity enforcement: if top candidates cluster in one community, boost outliers
@@ -547,6 +511,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
     });
     unique = kept;
   }
+  unique = unique.slice(0, flashMode === 'curated' ? MAX_CURATED_CANDIDATES : MAX_CANDIDATES);
   // "both" mode: the candidates written into the block as raw lines.
   const rawShown = flashMode === 'both' ? unique.filter(r => !shownRaw(r)).slice(0, 8) : [];
 
@@ -614,7 +579,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
   // CURATED MODE: Haiku selects from a numbered list; we inject the selected neurons
   // themselves (flash + body preview + handle), never Haiku-rewritten text.
   if (flashMode === 'curated') {
-    const queryResult = await callAnthropic(QUERY_MODEL, QUERY_SYSTEM_PROMPT_CURATED, `User prompt: "${prompt.substring(0, 500)}"
+    const queryResult = await callAnthropic(resolveModel('pick'), QUERY_SYSTEM_PROMPT_CURATED, `User prompt: "${prompt.substring(0, 500)}"
 
 Working directory: ${cwd || 'unknown'}
 Active topics: ${session.activeTopics.join(', ') || 'none'}
