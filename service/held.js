@@ -77,6 +77,24 @@ export function packConnections(connections, targetOf, selfName) {
 }
 
 /**
+ * Free a name a held neuron has, so a neuron written outside the held tier can
+ * take it. Names are unique across the whole graph: without this the write is
+ * refused by the database and lost. The held neuron keeps everything else and
+ * gets the name releaseHeld would give it: its own plus a short uid suffix.
+ * Returns how many were renamed. The name itself is not logged.
+ */
+export async function freeHeldName({ runCypher, name, log = () => {} }) {
+  const rows = await runCypher(
+    `MATCH (n:Neuron {name: $name}) WHERE n.namespace = $held
+     SET n.name = n.name + ' (held ' + substring(coalesce(n.uid, ''), 0, 8) + ')'
+     RETURN n.uid AS uid`,
+    { name, held: HELD_NAMESPACE }
+  );
+  for (const row of rows) log('held', 'info', `held neuron renamed: a new neuron takes its name (${row.uid ?? 'no uid'})`);
+  return rows.length;
+}
+
+/**
  * True when a current (non-superseded) held neuron has this name, or, when
  * `uid` is given instead, this uid (or uid prefix, as releaseHeld matches it).
  */

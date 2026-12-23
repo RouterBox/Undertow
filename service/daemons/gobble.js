@@ -3,6 +3,7 @@
 
 import { resolveModel } from '../llm.js';
 import { supersedeNeuron } from '../supersede.js';
+import { HELD_NAMESPACE, freeHeldName } from '../held.js';
 
 const INGEST_SYSTEM_PROMPT = `You are Undertow's memory writer. You evaluate tool events from a Claude Code session and decide what's worth remembering in a persistent knowledge graph.
 
@@ -203,6 +204,8 @@ Response: ${JSON.stringify(tool_response || '').substring(0, 1000)}`);
               n.last_surfaced = datetime()
         `, { name: n.name, flash: n.flash_summary, body: n.body || '', ns: writeNamespace });
     } else {
+      // Only a held neuron can still have the name here: it gives way.
+      if (writeNamespace !== HELD_NAMESPACE) await freeHeldName({ runCypher, name: n.name, log });
       // Create new (auto-tag with current project)
       const sessionForProject = getSession(body.session_id || body.sessionId || 'default');
       const eventDate = typeof n.event_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(n.event_date) ? n.event_date : null;

@@ -270,6 +270,22 @@ test('the merge is one level deep, and a block of the local file that is not an 
   } finally { f.done(); }
 });
 
+test('POST daemon-config: a name that is not a daemon is answered 400 and nothing is written', async () => {
+  const f = fixture();
+  const route = createDaemonConfigRoute({ log: () => {}, paths: f });
+  try {
+    for (const daemon of ['__proto__', 'constructor', 'prototype', 'toString', 'spidr']) {
+      const out = { status: 200, json: null };
+      const res = { status(code) { out.status = code; return res; }, json(payload) { out.json = payload; return res; } };
+      await route({ params: { daemon }, body: { enabled: true } }, res);
+      assert.equal(out.status, 400, daemon);
+      assert.match(out.json.error, /unknown daemon/);
+    }
+    assert.equal(existsSync(f.localPath), false, 'nothing was written');
+    assert.equal({}.enabled, undefined);
+  } finally { f.done(); }
+});
+
 test('POST daemon-config: a body that is not a JSON object is answered 400, a valid one is saved, a broken local file is a 500', async () => {
   const f = fixture();
   const logs = [];
