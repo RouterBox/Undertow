@@ -976,7 +976,7 @@
         <h2 class="section-title">A flash is small,<br/>specific, and <em>uninvited</em>.</h2>
         <p class="flash-prose" style="margin-top: 28px;">
           When you submit a prompt, the daemons run in parallel —
-          <em>vector</em>, graph traversal, temporal, contradiction,
+          <em>vector</em>, word search, graph traversal,
           ambient research. The agent receives a single compact note
           before it sees your message. No tool call. No ceremony.
           Just <em>resonance</em>.
@@ -997,7 +997,7 @@
         <hr/>
         <div class="raw">
           <span class="tag">[decision]</span> CQRS for audit trail · <em>vector + graph</em><br/>
-          <span class="tag">[episode]</span> Postgres lock incident · <em>temporal</em><br/>
+          <span class="tag">[episode]</span> Postgres lock incident · <em>words</em><br/>
           <span class="tag">[insight]</span> Write-contention pattern · <em>bridge node</em>
         </div>
       </div>
@@ -1171,7 +1171,7 @@
         <p>
           Undertow doesn't wait. The
           <code>UserPromptSubmit</code> hook intercepts your prompt, runs
-          vector + graph + temporal + contradiction searches in parallel,
+          vector + word + graph searches in parallel,
           has Haiku judge the candidates, and returns flashes as
           <code>additionalContext</code> attached to your message. By the
           time Claude reads what you typed, the relevant memory is already

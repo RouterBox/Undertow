@@ -72,7 +72,7 @@ Undertow runs a separate Claude Haiku instance as its "brain." Haiku is the Id â
 ## What It Actually Does
 
 ### Flashes (Memory Surfacing)
-Every time you send a prompt, Undertow's Haiku brain searches the memory graph using multiple strategies in parallel â€” keyword matching, graph traversal (finding bridge nodes between unrelated topics), and temporal patterns. Results are injected as `additionalContext` before your agent sees the prompt.
+Every time you send a prompt, Undertow's Haiku brain searches the memory graph by meaning, by words, and by graph traversal (finding bridge nodes between unrelated topics). Results are injected as `additionalContext` before your agent sees the prompt.
 
 A flash looks like this in your agent's context:
 ```
@@ -408,9 +408,8 @@ These lists ship empty; fill them in for your own setup.
 - Domain-scoped scoring by working directory (the session's `cwd` is the project key)
 - Fair dismissal scoring (cross-project neurons get neutral skip)
 - Agent-initiated correction + chase endpoints
-- Contradiction detection
 - Edge saturation, consolidation windows, topology-aware decay
-- Diversity enforcement, interference suppression, directional reinforcement
+- Interference suppression, directional reinforcement
 - Health metrics endpoint with filter bubble detection
 - Neuron quality standard enforced in prompts
 - UUIDs on every neuron

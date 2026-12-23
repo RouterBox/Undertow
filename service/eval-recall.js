@@ -2,7 +2,7 @@
 // eval-recall: how good is recall, and is it getting better or worse?
 //
 //   node eval-recall.js grade [prompts.json]   build or extend the test set (model calls)
-//   node eval-recall.js run [--pick] [--note "what changed"]   score recall
+//   node eval-recall.js run [--pick] [--note "what changed"] [--against <run>]   score recall
 //   node eval-recall.js history                every past score
 //
 // prompts.json is [{ "prompt": "...", "cwd": "..." }], by default the one in
@@ -209,10 +209,18 @@ async function runCommand() {
     add('words', await words(c.prompt, TOP_K));
     if (args.includes('--pick')) add('picked', await recall(c, 'curated'));
   });
+  for (const list of Object.values(rows)) list.sort((a, b) => a.id.localeCompare(b.id)); // same order every run
   const result = Object.fromEntries(['undertow', 'nearest', 'words'].map((m) => [m, scoreRanking(rows[m])]));
-  const past = history().at(-1);
-  const byCase = (list) => Object.fromEntries(rows.undertow.map((r) => [r.id, ndcg(list(r.id) || [], r.grades)]));
+  const byCase = (list) => Object.fromEntries(rows.undertow.map((r) => [r.id, list(r.id) ? ndcg(list(r.id), r.grades) : null]));
   const top = Object.fromEntries(rows.undertow.map((r) => [r.id, r.names]));
+  // The last run that returned something else: grading and running again must not
+  // compare the new code with itself.
+  // --against names a run by any part of its date, commit or note.
+  const against = opt('--against');
+  const past = history().filter((e) => e.top && (against
+    ? `${e.at} ${e.commit} ${e.note || ''}`.includes(against)
+    : JSON.stringify(e.top) !== JSON.stringify(top))).at(-1);
+  if (against && !past) throw new Error(`no earlier run matches "${against}"`);
   const picked = Object.fromEntries(rows.picked.map((r) => [r.id, r.names]));
   const entry = {
     at: new Date().toISOString(), commit: commit(), note: opt('--note'), prompts: cases.length, memories: live.size,
@@ -238,10 +246,10 @@ async function runCommand() {
   if (undertow.ungraded + n.ungraded + w.ungraded) {
     console.log(`  not graded, counted as unrelated: ${undertow.ungraded} from Undertow, ${n.ungraded} nearest, ${w.ungraded} words. "grade" grades them`);
   }
-  if (past?.top) {
-    // The last run's results are scored again with today's grades, so new grades never look like a change in recall.
-    const d = compare(byCase((id) => past.top[id]), byCase((id) => top[id]));
-    console.log(`Since the last run: ${d.verdict}${d.prompts ? ` (${d.change >= 0 ? '+' : ''}${d.change}, range ${d.low} to ${d.high})` : ''}`);
+  if (past) {
+    // Its results are scored again with today's grades, so new grades never look like a change in recall.
+    const d = compare(byCase((id) => past.top[id]?.filter((n) => live.has(n))), byCase((id) => top[id]));
+    console.log(`Against ${past.at.slice(0, 16).replace('T', ' ')} ${past.commit}${past.note ? ` "${past.note}"` : ''}: ${d.verdict}${d.prompts ? ` (${d.change >= 0 ? '+' : ''}${d.change}, range ${d.low} to ${d.high})` : ''}`);
   }
   console.log(usage());
 }
@@ -256,7 +264,7 @@ function historyCommand() {
 
 const commands = { grade: gradeCommand, run: runCommand, history: historyCommand };
 try {
-  if (!commands[command]) throw new Error('usage: node eval-recall.js grade [prompts.json] | run [--pick] [--note "..."] | history');
+  if (!commands[command]) throw new Error('usage: node eval-recall.js grade [prompts.json] | run [--pick] [--note "..."] [--against <run>] | history');
   mkdirSync(DIR, { recursive: true });
   if (command !== 'history') await initEmbeddings();
   await commands[command]();

@@ -5,8 +5,8 @@ import { resolveModel } from '../llm.js';
 import neo4j from 'neo4j-driver';
 import { createHash } from 'crypto';
 import { lexicalSearch } from './lexical.js';
-import { fuse, MAX_CANDIDATES, MAX_CURATED_CANDIDATES } from './rank.js';
-import { nsPredicate, livePredicate, vectorTopK } from '../namespaces.js';
+import { fuse, seat, MAX_CANDIDATES, MAX_CURATED_CANDIDATES } from './rank.js';
+import { nsPredicate, recallPredicate, vectorTopK } from '../namespaces.js';
 import { parseCuratedSelection, formatCuratedBlock, MAX_CURATED_PICKS } from './curated.js';
 
 // --- Project helpers ---
@@ -261,7 +261,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
     // Vector daemon (primary) or keyword daemon (fallback)
     promptEmbedding
       ? runCypher(`
-          ${vectorTopK(25, livePredicate('n'))}
+          ${vectorTopK(25, recallPredicate('n'))}
           WITH n, vectorScore,
                // Topology-aware decay: bridge nodes decay slower
                (CASE n.tier
@@ -282,7 +282,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
         UNWIND $keywords AS keyword
         MATCH (n:Neuron)
         WHERE toLower(n.flash_summary) CONTAINS keyword
-        AND ${livePredicate('n')}
+        AND ${recallPredicate('n')}
         WITH n, count(DISTINCT keyword) AS hits
         WITH n, hits,
              CASE n.tier
@@ -306,8 +306,8 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
           UNWIND $topics AS topicName
           MATCH (start:Neuron {name: topicName})-[s:SYNAPSE*1..2]-(related:Neuron)
           WHERE related.name <> topicName
-          AND ${livePredicate('start')}
-          AND ${livePredicate('related')}
+          AND ${recallPredicate('start')}
+          AND ${recallPredicate('related')}
           AND ALL(r IN s WHERE r.weight > 0.3)
           WITH DISTINCT related,
                reduce(w = 1.0, r IN s | w * r.weight) AS pathWeight,
@@ -350,7 +350,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
     expansionResults = await runCypher(`
       UNWIND $seeds AS s
       MATCH (seed:Neuron {name: s})-[e:SYNAPSE]-(related:Neuron)
-      WHERE ${livePredicate('seed')} AND ${livePredicate('related')} AND e.weight > 0.3 AND NOT related.name IN $seeds
+      WHERE ${recallPredicate('seed')} AND ${recallPredicate('related')} AND e.weight > 0.3 AND NOT related.name IN $seeds
       WITH DISTINCT related, max(e.weight) AS w,
            CASE related.tier WHEN 'T1_index' THEN 0.005 WHEN 'T2_working' THEN 0.02 ELSE 0.05 END AS lambda,
            duration.inDays(related.last_surfaced, datetime()).days AS daysSince
@@ -368,7 +368,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
   // split into sub-queries so the retrieval union covers each hop separately.
   // Simple prompts skip the extra Haiku call entirely — zero added latency
   // for the common case.
-  let subqueryResults = [];
+  let subqueryResults = []; // one list per search
   const impulseConfig = getDaemonConfig('impulse') || {};
   const looksCompound = prompt.length > 100 && prompt.split(/\s+/).length > 15 &&
     /\b(and|then|after|before|because|who|which|while)\b|,/i.test(prompt);
@@ -387,17 +387,17 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
           const sqEmb = embeddingsAvailable() ? await getEmbedding(sq.substring(0, 300)).catch(() => null) : null;
           if (sqEmb) {
             const rows = await runCypher(`
-              ${vectorTopK(10, livePredicate('n'))}
+              ${vectorTopK(10, recallPredicate('n'))}
               WHERE vectorScore > 0.5
               RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
                      vectorScore * 0.7 AS score, 'subquery' AS daemon,
                      n.community_id AS community_id, n.project AS project
               ORDER BY score DESC LIMIT 4
             `, { embedding: sqEmb, ns }).catch(() => []);
-            subqueryResults.push(...rows);
+            subqueryResults.push(rows);
           }
           const lexRows = await lexicalSearch({ prompt: sq, runCypher, ns, k: 4 }).catch(() => []);
-          subqueryResults.push(...lexRows.map((r) => ({ ...r, daemon: 'subquery', score: (r.score || 0) * 0.7 })));
+          subqueryResults.push(lexRows.map((r) => ({ ...r, daemon: 'subquery', score: (r.score || 0) * 0.7 })));
         }
       }
     } catch (e) {
@@ -429,44 +429,19 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
     }
   }
 
-  // One order over everything found: the two direct searches of the prompt lead,
-  // memories reached another way add to them.
-  const lists = [
-    { rows: keywordResults, weight: 2 },
-    { rows: lexicalResults, weight: 1 },
-    { rows: wonderResults, weight: 1 },
-    { rows: subqueryResults, weight: 0.5 },
-    { rows: expansionResults, weight: 0.5 },
-    { rows: graphResults, weight: 0.5 },
-    { rows: researchResults, weight: 0.5 },
-  ];
-  const allResults = lists.flatMap(l => l.rows);
-  let unique = fuse(lists);
+  // One order over everything found. The two direct searches of the prompt lead;
+  // a memory also reached another way moves up. seat() below keeps places for
+  // the best of what only the other searches found.
+  const direct = [{ rows: keywordResults, weight: 2 }, { rows: lexicalResults, weight: 1 }];
+  const indirect = [wonderResults, researchResults, ...subqueryResults, expansionResults, graphResults].map(rows => ({ rows, weight: 0.5 }));
+  const allResults = [...direct, ...indirect].flatMap(l => l.rows);
+  const directNames = new Set(direct.flatMap(l => l.rows.map(r => r.name)));
+  let unique = fuse([...direct, ...indirect]);
 
   // Which memories belong to another project: used when a flash is judged.
   if (session.currentProject) {
     for (const r of unique) r.inProject = isNeuronInProject(r, session.currentProject);
   }
-
-  // Diversity enforcement: if top candidates cluster in one community, boost outliers
-  const communityCount = {};
-  for (const r of unique) {
-    const cid = r.community_id || 'unknown';
-    communityCount[cid] = (communityCount[cid] || 0) + 1;
-  }
-  const dominantCommunity = Object.entries(communityCount).sort((a, b) => b[1] - a[1])[0];
-  if (dominantCommunity && dominantCommunity[1] > unique.length * 0.6) {
-    // One community dominates >60% of results — boost others
-    for (const r of unique) {
-      if ((r.community_id || 'unknown') !== dominantCommunity[0]) {
-        r.score = (r.score || 0) * 1.3; // 30% diversity boost for minority communities
-      }
-    }
-    log('query', 'info', `diversity boost: community ${dominantCommunity[0]} dominated ${dominantCommunity[1]}/${unique.length}`);
-  }
-
-  // Re-sort by adjusted score
-  unique.sort((a, b) => (b.score || 0) - (a.score || 0));
 
   // Re-flash suppression: a neuron injected into this session within the window
   // is still in the agent's context, so the hook does not inject it again.
@@ -511,7 +486,7 @@ async function handleQuery({ req_body, session, runCypher, callAnthropic, getEmb
     });
     unique = kept;
   }
-  unique = unique.slice(0, flashMode === 'curated' ? MAX_CURATED_CANDIDATES : MAX_CANDIDATES);
+  unique = seat(unique, directNames, flashMode === 'curated' ? MAX_CURATED_CANDIDATES : MAX_CANDIDATES);
   // "both" mode: the candidates written into the block as raw lines.
   const rawShown = flashMode === 'both' ? unique.filter(r => !shownRaw(r)).slice(0, 8) : [];
 
@@ -620,7 +595,7 @@ Select the candidates worth surfacing (possibly none). Return JSON.`);
     // Candidate rows carry no body: fetch bodies/uids for the (<=4) picks in one query.
     try {
       const rows = await runCypher(`
-        MATCH (n:Neuron) WHERE n.name IN $names AND ${livePredicate('n')}
+        MATCH (n:Neuron) WHERE n.name IN $names AND ${recallPredicate('n')}
         RETURN n.name AS name, n.uid AS uid, n.body AS body
       `, { names: picks.map((p) => p.name), ns });
       const byName = new Map(rows.map((r) => [r.name, r]));

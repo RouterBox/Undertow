@@ -152,7 +152,7 @@ Maximum 5 search queries. Focus on what would be USEFUL, not what was MENTIONED.
         if (!embedding) continue;
 
         const results = await runCypher(`
-          ${vectorTopK(15, 'n.namespace IS NULL AND n.superseded IS NULL')}
+          ${vectorTopK(15, 'n.namespace IS NULL AND n.superseded IS NULL AND n.demoted IS NULL')}
           WHERE vectorScore > 0.3
           RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
                  n.body AS body, n.project AS project, vectorScore AS score

@@ -72,5 +72,5 @@ test('no daemon queries the vector index directly (it would skip the over-fetch)
 
 test('wonder: pre-warm search goes through vectorTopK with K=15 and keeps its threshold', () => {
   const src = readFileSync(join(DAEMONS, 'wonder.js'), 'utf8');
-  assert.match(src, /\$\{vectorTopK\(15, 'n\.namespace IS NULL AND n\.superseded IS NULL'\)\}\s+WHERE vectorScore > 0\.3/);
+  assert.match(src, /\$\{vectorTopK\(15, 'n\.namespace IS NULL AND n\.superseded IS NULL AND n\.demoted IS NULL'\)\}\s+WHERE vectorScore > 0\.3/);
 });
