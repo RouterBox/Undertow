@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { fileURLToPath } from 'url';
 
 import keeper from '../daemons/keeper.js';
 import { resetRosterCache } from '../agent-roster.js';
@@ -267,6 +268,17 @@ test('the merge is one level deep, and a block of the local file that is not an 
     // One level: a POST of a list replaces the list, it does not add to it.
     await saveDaemonConfig('keeper', { cwdRules: [{ pattern: 'nightly', tier: 'off' }] }, f);
     assert.deepEqual(getDaemonConfig('keeper').cwdRules, [{ pattern: 'nightly', tier: 'off' }]);
+  } finally { f.done(); }
+});
+
+test('every daemon whose settings the code reads can be changed', async () => {
+  const dir = fileURLToPath(new URL('..', import.meta.url));
+  const files = [...readdirSync(dir).map(n => join(dir, n)), ...readdirSync(join(dir, 'daemons')).map(n => join(dir, 'daemons', n))].filter(n => n.endsWith('.js'));
+  const names = new Set(files.flatMap(n => [...readFileSync(n, 'utf8').matchAll(/(?:isDaemonEnabled|getDaemonConfig)\('([a-z]+)'\)/g)].map(m => m[1])));
+  assert.ok(names.size >= 9 && names.has('dreamer'), [...names].join());
+  const f = fixture();
+  try {
+    for (const name of names) await saveDaemonConfig(name, { probe: 1 }, { ...f, defaultPath: DEFAULT_CONFIG_PATH });
   } finally { f.done(); }
 });
 

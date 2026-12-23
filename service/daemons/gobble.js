@@ -204,7 +204,7 @@ Response: ${JSON.stringify(tool_response || '').substring(0, 1000)}`);
               n.last_surfaced = datetime()
         `, { name: n.name, flash: n.flash_summary, body: n.body || '', ns: writeNamespace });
     } else {
-      // Only a held neuron can still have the name here: it gives way.
+      // Names are unique across the graph: a held neuron with this name gives way.
       if (writeNamespace !== HELD_NAMESPACE) await freeHeldName({ runCypher, name: n.name, log });
       // Create new (auto-tag with current project)
       const sessionForProject = getSession(body.session_id || body.sessionId || 'default');

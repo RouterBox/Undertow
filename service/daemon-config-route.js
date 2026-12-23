@@ -17,7 +17,7 @@ export function createDaemonConfigRoute({ log, save = saveDaemonConfig, paths = 
       log('config', 'info', `daemon config updated: ${daemonName}`, { detail: JSON.stringify(req.body) });
       res.json({ status: 'ok', config: config.daemons[daemonName] });
     } catch (e) {
-      // A body that is not a JSON object is the caller's mistake, not a failure of the service.
+      // An unknown daemon, or a body that is not a JSON object, is the caller's mistake, not a failure of the service.
       const status = e.status === 400 ? 400 : 500;
       log('config', status === 400 ? 'warn' : 'error', e.message);
       res.status(status).json({ error: e.message });

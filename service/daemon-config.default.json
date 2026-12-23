@@ -4,6 +4,7 @@
       "enabled": true,
       "reflashWindowHours": 6
     },
+    "dreamer": {},
     "gobble": {
       "skipCommandPatterns": []
     },

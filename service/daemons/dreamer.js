@@ -1059,7 +1059,8 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
       }
       if (existing.length > 0 && fromUpdate && !renamed) updateFate.nameTaken++;
       if (existing.length === 0 || renamed) {
-        // Only a held neuron can still have the name here: it gives way.
+        // Names are unique across the graph: a held neuron with this name gives
+        // way to a person's insight, never to an agent's.
         if (!agentSession && !held) await freeHeldName({ runCypher, name, log });
         const eventDate = typeof insight.event_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(insight.event_date) ? insight.event_date : null;
         await runCypher(`

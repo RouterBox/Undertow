@@ -46,7 +46,7 @@ export const LOCAL_CONFIG_PATH = process.env.UNDERTOW_DAEMON_CONFIG || (IN_TEST_
 // `enabled` values of the shipped file (a test compares them).
 export const BUILT_IN_DEFAULTS = Object.freeze({
   daemons: {
-    impulse: { enabled: true }, gobble: {}, spider: { enabled: true }, wonder: { enabled: true },
+    impulse: { enabled: true }, dreamer: {}, gobble: {}, spider: { enabled: true }, wonder: { enabled: true },
     prowler: { enabled: true }, janitor: { enabled: true }, keeper: { enabled: true },
     tapestry: { enabled: true }, vaultwatch: { enabled: false },
   },
