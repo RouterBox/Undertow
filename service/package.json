@@ -9,6 +9,7 @@
     "monitor": "node flash-monitor.js",
     "spider": "curl -X POST http://localhost:3030/undertow/spider",
     "wiki-sync": "curl -X POST http://localhost:3030/undertow/wiki-sync",
+    "eval": "node eval-recall.js run",
     "ingest-history": "node ingest-history.js",
     "ingest-history:dry": "node ingest-history.js --dry-run"
   },

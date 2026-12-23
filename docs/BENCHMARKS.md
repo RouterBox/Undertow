@@ -1,5 +1,45 @@
 # Undertow Benchmarks
 
+## Score your own graph
+
+A public benchmark says little about recall on your memories and your prompts.
+`service/eval-recall.js` scores that, with the real recall code:
+
+```bash
+cd service
+node eval-recall.js grade                        # once: build the test set (model calls)
+node eval-recall.js run --note "before change"   # score it: no model calls
+node eval-recall.js run --pick                   # also score the selection model's choice
+node eval-recall.js history                      # every past score
+```
+
+Put your prompts in `~/.undertow/eval/prompts.json`, as `[{ "prompt": "...", "cwd": "..." }]`. Use 50 or more prompts
+you really sent, including ones no memory could help with. For each, the
+memories found by Undertow, by vector search and by word search are pooled and a
+model grades them 2 (improves the answer), 1 (same subject) or 0 (unrelated).
+Grades are kept, so `run` can be repeated for free.
+
+- **Recall score** (0 to 100): how close Undertow's top 8 is to the best
+  possible order (nDCG@8), over the prompts that have a useful memory.
+- **For comparison**: plain vector search and plain word search on the same
+  prompts. If they score higher, the ranking on top of them is doing harm.
+- **Against** the last run that returned something else: better, worse, or no clear change. The first two are
+  only said when the 95% range of the change leaves out zero. That run is
+  scored again with today's grades, so grading more memories is not a change. While many
+  results are not graded, run `grade` first, then `run` again.
+  `--against <part of a date, commit or note>` picks the run to compare with.
+
+A plain `run` does not split long prompts into sub-queries, and gives every
+prompt a fresh session, so changes to those parts do not show in the score. If
+any search or model call fails, there is no score.
+
+The graph is opened for reading only: a run does not count as a showing and
+changes no memory. The test set holds your prompts, so it is kept outside the
+repository, in `~/.undertow/eval` (`UNDERTOW_EVAL_DIR` to move it). The grades
+are a model's opinion: read a sample yourself before relying on them. To compare
+two versions of the code, run both on the same day, because memories fade and
+new ones arrive.
+
 ## LoCoMo: 74.2%
 
 Undertow scores **74.2%** on the LoCoMo long-conversational-memory benchmark
