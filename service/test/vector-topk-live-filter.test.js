@@ -53,7 +53,7 @@ test('impulse: the main vector search and each sub-query search filter to live b
   assert.equal(main.length, 1);
   assertOverfetchThenCap(main[0].q, 25);
   assert.ok(main[0].q.indexOf('LIMIT 25') < main[0].q.indexOf('liveDecay'), 'capped before decay scoring');
-  assert.match(main[0].q, /ORDER BY score DESC LIMIT 8/, 'final limit unchanged');
+  assert.doesNotMatch(main[0].q, /liveDecay >/, 'a faded memory is still found');
 
   const sub = calls.filter(c => /'subquery' AS daemon/.test(c.q) && /queryNodes/.test(c.q));
   assert.equal(sub.length, 2);
@@ -72,5 +72,5 @@ test('no daemon queries the vector index directly (it would skip the over-fetch)
 
 test('wonder: pre-warm search goes through vectorTopK with K=15 and keeps its threshold', () => {
   const src = readFileSync(join(DAEMONS, 'wonder.js'), 'utf8');
-  assert.match(src, /\$\{vectorTopK\(15, 'n\.namespace IS NULL AND n\.superseded IS NULL'\)\}\s+WHERE vectorScore > 0\.3/);
+  assert.match(src, /\$\{vectorTopK\(15, 'n\.namespace IS NULL AND n\.superseded IS NULL AND n\.demoted IS NULL'\)\}\s+WHERE vectorScore > 0\.3/);
 });

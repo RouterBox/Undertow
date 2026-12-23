@@ -3,11 +3,11 @@
 // The 2026-09-01 retrieval eval showed a plain BM25 over neuron full text
 // (name + flash + body) beating summary-only vector search on literal queries
 // (Recall@8 0.735 vs 0.653). Hybrid = this daemon alongside the vector daemon;
-// Impulse's existing dedup/domain/diversity pipeline does the fusion.
+// rank.js puts the two in one order.
 //
 // In-memory index per namespace (null = live), rebuilt lazily every 5 minutes.
 
-import { nsPredicate, livePredicate } from '../namespaces.js';
+import { nsPredicate, recallPredicate } from '../namespaces.js';
 
 const STOP = new Set('the a an and or of to in on for with is are was were be it this that i we you my our as at by from not do does did can could would should about what how why when where which'.split(' '));
 const TTL_MS = 5 * 60 * 1000;
@@ -23,7 +23,7 @@ async function ensureIndex(runCypher, ns) {
   const existing = indexes.get(key);
   if (existing && Date.now() - existing.builtAt < TTL_MS) return existing;
   const rows = await runCypher(`
-    MATCH (n:Neuron) WHERE ${livePredicate('n')}
+    MATCH (n:Neuron) WHERE ${recallPredicate('n')}
     RETURN n.name AS name, n.flash_summary AS flash, coalesce(n.body,'') AS body
   `, { ns });
   const docs = rows.map((n) => {
@@ -53,7 +53,7 @@ function bm25(queryTokens, d, idx) {
 }
 
 /**
- * BM25 top candidates, decay-scored like the other daemons.
+ * BM25 top candidates, best first. `liveDecay` (0-100) is how fresh each one is.
  * Returns [{ name, flash, type, score, daemon: 'lexical', community_id, project }]
  */
 export async function lexicalSearch({ prompt, runCypher, k = 8, ns = null }) {
@@ -71,12 +71,11 @@ export async function lexicalSearch({ prompt, runCypher, k = 8, ns = null }) {
 
   const rows = await runCypher(`
     UNWIND $names AS nm
-    MATCH (n:Neuron {name: nm}) WHERE ${livePredicate('n')}
+    MATCH (n:Neuron {name: nm}) WHERE ${recallPredicate('n')}
     WITH n,
          CASE n.tier WHEN 'T1_index' THEN 0.005 WHEN 'T2_working' THEN 0.02 ELSE 0.05 END AS lambda,
          duration.inDays(n.last_surfaced, datetime()).days AS daysSince
     WITH n, n.base_score * exp(-lambda * daysSince) AS liveDecay
-    WHERE liveDecay > 10
     RETURN n.name AS name, n.flash_summary AS flash, n.node_type AS type,
            n.community_id AS community_id, n.project AS project, liveDecay,
            toString(n.event_date) AS event_date
@@ -89,7 +88,7 @@ export async function lexicalSearch({ prompt, runCypher, k = 8, ns = null }) {
     if (!r) continue;
     out.push({
       name: r.name, flash: r.flash, type: r.type,
-      score: (s.bm25 / maxBm25) * (Number(r.liveDecay) / 100.0),
+      score: s.bm25 / maxBm25, liveDecay: r.liveDecay,
       daemon: 'lexical', community_id: r.community_id, project: r.project,
       event_date: r.event_date || null,
     });

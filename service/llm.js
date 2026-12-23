@@ -58,12 +58,14 @@ const ROLE_ENV = Object.freeze({
   summarize: 'UNDERTOW_SUMMARIZE_MODEL',
 });
 
-/** Resolve the model id for a role: 'query' | 'ingest' | 'summarize' | 'fallback'. */
+/** Resolve the model id for a role: 'query' | 'pick' | 'ingest' | 'summarize' | 'fallback'. */
 export function resolveModel(role, env = process.env) {
   if (role === 'fallback') {
     // Historically the fallback is the query model (Haiku).
     return env.UNDERTOW_FALLBACK_MODEL || resolveModel('query', env);
   }
+  // Curated mode's choice of which memories to show: the query model unless set.
+  if (role === 'pick') return env.UNDERTOW_PICK_MODEL || resolveModel('query', env);
   if (!(role in DEFAULT_MODELS)) throw new Error(`unknown model role: ${role}`);
   return env[ROLE_ENV[role]] || DEFAULT_MODELS[role];
 }

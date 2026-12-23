@@ -21,6 +21,15 @@ export function livePredicate(alias) {
 }
 
 /**
+ * What a prompt may bring up: the live neurons, without the ones someone
+ * demoted (undertow_correct). A demoted neuron stays in the graph and can still
+ * be read by name; updating it makes a new version that is recalled again.
+ */
+export function recallPredicate(alias) {
+  return `(${livePredicate(alias)} AND ${alias}.demoted IS NULL)`;
+}
+
+/**
  * A vector index query returns its top K over every embedded node; nodes that
  * are not live (held, other namespaces, superseded) take slots before any
  * WHERE can drop them. So ask the index for K * VECTOR_OVERFETCH and cap at K

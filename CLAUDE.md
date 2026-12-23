@@ -55,12 +55,11 @@ When a prompt arrives, these searches run in parallel:
 
 1. **Vector search** (primary) — embeds prompt via Gemini, cosine similarity against all neurons
 2. **Graph traversal** — walks SYNAPSE edges 1-2 hops from active topics (weight > 0.3 only)
-3. **Temporal** — recent episodes by last_surfaced date
-4. **Contradiction** — keyword search on facts/insights, Haiku judges conflicts
-5. **Wonder** pre-warmed candidates (if session has them from previous turn)
-6. **Prowler (Brave)** — web search on adjacent topics for genuinely research-worthy prompts
+3. **Word search** — BM25 over name, summary and body
+4. **Wonder** pre-warmed candidates (if session has them from previous turn)
+5. **Prowler (Brave)** — web search on adjacent topics for genuinely research-worthy prompts
 
-Results are combined, deduplicated, domain-scored (CWD project detection), diversity-enforced, then Haiku crafts flashes (max 2 per prompt).
+Vector and word search are fused into one order (`service/daemons/rank.js`), with two places kept for what only the other searches found, then Haiku crafts flashes (max 2 per prompt).
 
 ## Habituated Turns (Keeper)
 
@@ -71,8 +70,6 @@ Dreamer habituates on the whole turn as well (`service/repeat-turn.js`): a turn 
 ## Domain Scoring
 
 The hook sends `cwd` (working directory). That string, lowercased, is the project key: Undertow does not look at the filesystem or at git. A neuron is in the session's project when its key is the same folder, a folder above it or a folder below it; the upper folder must be at least 3 path segments deep and not a home directory (`/home/<name>` at the filesystem root, or `users/<name>` at a drive root: `c:/`, `/mnt/c/` under WSL, `/` on macOS), so a shallow key (`/srv/app`) matches only itself. Untagged and `general` neurons are in every project. Then:
-- **Same-project neurons** get 1.5x score boost
-- **Cross-project neurons** get 0.6x penalty
 - **Cross-project dismissals** are neutral — no penalty for being in the wrong domain
 
 New neurons created during a session are auto-tagged with the session's project.
@@ -210,8 +207,8 @@ Ingestion and summarize prompts enforce this. Neurons without substantive bodies
 ## Current Status
 
 - **M0-M3:** COMPLETE — Infrastructure, service, flash injection, ingestion
-- **M4:** COMPLETE — Decay, flow-state, stats, vector search, domain scoring, fair dismissals, edge saturation, consolidation windows, topology-aware decay, diversity enforcement, interference suppression, directional reinforcement, health metrics
-- **M5:** COMPLETE — Spider daemon, two-tier research (Brave + Perplexity), correction endpoint, contradiction detection, chase endpoint. Cross-agent: other clients can post to the same HTTP routes (`POST /undertow/external-ingest`, the hook routes, the MCP endpoint).
+- **M4:** COMPLETE — Decay, flow-state, stats, vector search, domain scoring, fair dismissals, edge saturation, consolidation windows, topology-aware decay, interference suppression, directional reinforcement, health metrics
+- **M5:** COMPLETE — Spider daemon, two-tier research (Brave + Perplexity), correction endpoint, chase endpoint. Cross-agent: other clients can post to the same HTTP routes (`POST /undertow/external-ingest`, the hook routes, the MCP endpoint).
 - **M6:** BUILT — Historical ingestion script + cross-project file ingestion. JSONL session ingestion not yet run.
 - **M7:** COMPLETE — Tapestry generates an Obsidian vault (one page per neuron, cluster pages from communities)
 - **M8:** PARTIALLY BUILT — URL/file ingestors live. Scheduled crawler not yet built.

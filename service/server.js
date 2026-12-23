@@ -740,7 +740,7 @@ app.post('/undertow/correct', async (req, res) => {
       await runCypher(`
         MATCH (n:Neuron {name: $name})
         WHERE ${nsPredicate('n')}
-        SET n.tier = 'T3_archive', n.base_score = 10, n.last_surfaced = datetime()
+        SET n.tier = 'T3_archive', n.base_score = 10, n.last_surfaced = datetime(), n.demoted = true
       `, { name: neuron, ns });
       log('correct', 'info', `DEMOTED: ${neuron} → T3_archive, base_score=10`, { detail: reason });
       return res.json({ status: 'demoted', neuron, reason });
