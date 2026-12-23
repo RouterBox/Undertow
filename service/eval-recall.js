@@ -209,8 +209,9 @@ async function runCommand() {
     add('words', await words(c.prompt, TOP_K));
     if (args.includes('--pick')) add('picked', await recall(c, 'curated'));
   });
+  for (const list of Object.values(rows)) list.sort((a, b) => a.id.localeCompare(b.id)); // same order every run
   const result = Object.fromEntries(['undertow', 'nearest', 'words'].map((m) => [m, scoreRanking(rows[m])]));
-  const byCase = (list) => Object.fromEntries(rows.undertow.map((r) => [r.id, ndcg(list(r.id) || [], r.grades)]));
+  const byCase = (list) => Object.fromEntries(rows.undertow.map((r) => [r.id, list(r.id) ? ndcg(list(r.id), r.grades) : null]));
   const top = Object.fromEntries(rows.undertow.map((r) => [r.id, r.names]));
   // The last run that returned something else: grading and running again must not
   // compare the new code with itself.
