@@ -210,9 +210,11 @@ async function runCommand() {
     if (args.includes('--pick')) add('picked', await recall(c, 'curated'));
   });
   const result = Object.fromEntries(['undertow', 'nearest', 'words'].map((m) => [m, scoreRanking(rows[m])]));
-  const past = history().at(-1);
   const byCase = (list) => Object.fromEntries(rows.undertow.map((r) => [r.id, ndcg(list(r.id) || [], r.grades)]));
   const top = Object.fromEntries(rows.undertow.map((r) => [r.id, r.names]));
+  // The last run that returned something else: grading and running again must not
+  // compare the new code with itself.
+  const past = history().filter((e) => e.top && JSON.stringify(e.top) !== JSON.stringify(top)).at(-1);
   const picked = Object.fromEntries(rows.picked.map((r) => [r.id, r.names]));
   const entry = {
     at: new Date().toISOString(), commit: commit(), note: opt('--note'), prompts: cases.length, memories: live.size,
@@ -238,10 +240,10 @@ async function runCommand() {
   if (undertow.ungraded + n.ungraded + w.ungraded) {
     console.log(`  not graded, counted as unrelated: ${undertow.ungraded} from Undertow, ${n.ungraded} nearest, ${w.ungraded} words. "grade" grades them`);
   }
-  if (past?.top) {
-    // The last run's results are scored again with today's grades, so new grades never look like a change in recall.
-    const d = compare(byCase((id) => past.top[id]), byCase((id) => top[id]));
-    console.log(`Since the last run: ${d.verdict}${d.prompts ? ` (${d.change >= 0 ? '+' : ''}${d.change}, range ${d.low} to ${d.high})` : ''}`);
+  if (past) {
+    // Its results are scored again with today's grades, so new grades never look like a change in recall.
+    const d = compare(byCase((id) => past.top[id]?.filter((n) => live.has(n))), byCase((id) => top[id]));
+    console.log(`Against ${past.at.slice(0, 16).replace('T', ' ')} ${past.commit}${past.note ? ` "${past.note}"` : ''}: ${d.verdict}${d.prompts ? ` (${d.change >= 0 ? '+' : ''}${d.change}, range ${d.low} to ${d.high})` : ''}`);
   }
   console.log(usage());
 }

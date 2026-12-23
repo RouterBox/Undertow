@@ -23,9 +23,10 @@ Grades are kept, so `run` can be repeated for free.
   possible order (nDCG@8), over the prompts that have a useful memory.
 - **For comparison**: plain vector search and plain word search on the same
   prompts. If they score higher, the ranking on top of them is doing harm.
-- **Since the last run**: better, worse, or no clear change. The first two are
-  only said when the 95% range of the change leaves out zero. The last run is
-  scored again with today's grades, so grading more memories is not a change.
+- **Against** the last run that returned something else: better, worse, or no clear change. The first two are
+  only said when the 95% range of the change leaves out zero. That run is
+  scored again with today's grades, so grading more memories is not a change. While many
+  results are not graded, run `grade` first, then `run` again.
 
 A plain `run` does not split long prompts into sub-queries, and gives every
 prompt a fresh session, so changes to those parts do not show in the score. If
