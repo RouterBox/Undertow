@@ -2,3 +2,4 @@ obsidian-vault/
 .claude/
 *-before.jpg
 *-after.jpg
+service/prompts.json

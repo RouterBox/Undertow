@@ -7,13 +7,13 @@ A public benchmark says little about recall on your memories and your prompts.
 
 ```bash
 cd service
-node eval-recall.js grade prompts.json           # once: build the test set (model calls)
+node eval-recall.js grade                        # once: build the test set (model calls)
 node eval-recall.js run --note "before change"   # score it: no model calls
 node eval-recall.js run --pick                   # also score the selection model's choice
 node eval-recall.js history                      # every past score
 ```
 
-`prompts.json` is `[{ "prompt": "...", "cwd": "..." }]`: use 50 or more prompts
+Put your prompts in `~/.undertow/eval/prompts.json`, as `[{ "prompt": "...", "cwd": "..." }]`. Use 50 or more prompts
 you really sent, including ones no memory could help with. For each, the
 memories found by Undertow, by vector search and by word search are pooled and a
 model grades them 2 (improves the answer), 1 (same subject) or 0 (unrelated).
@@ -24,7 +24,12 @@ Grades are kept, so `run` can be repeated for free.
 - **For comparison**: plain vector search and plain word search on the same
   prompts. If they score higher, the ranking on top of them is doing harm.
 - **Since the last run**: better, worse, or no clear change. The first two are
-  only said when the 95% range of the change leaves out zero.
+  only said when the 95% range of the change leaves out zero. The last run is
+  scored again with today's grades, so grading more memories is not a change.
+
+A plain `run` does not split long prompts into sub-queries, and gives every
+prompt a fresh session, so changes to those parts do not show in the score. If
+any search or model call fails, there is no score.
 
 The graph is opened for reading only: a run does not count as a showing and
 changes no memory. The test set holds your prompts, so it is kept outside the

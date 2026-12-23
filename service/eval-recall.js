@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // eval-recall: how good is recall, and is it getting better or worse?
 //
-//   node eval-recall.js grade <prompts.json>   build or extend the test set (model calls)
+//   node eval-recall.js grade [prompts.json]   build or extend the test set (model calls)
 //   node eval-recall.js run [--pick] [--note "what changed"]   score recall
 //   node eval-recall.js history                every past score
 //
-// prompts.json is [{ "prompt": "...", "cwd": "..." }]. Use real prompts.
+// prompts.json is [{ "prompt": "...", "cwd": "..." }], by default the one in
+// UNDERTOW_EVAL_DIR. Use real prompts.
 //
 // `grade` collects, for each prompt, the memories several search methods bring
 // back, and has a model grade each one 0, 1 or 2 (recall-score.js). Grades are
@@ -16,7 +17,10 @@
 // the summarize model; --judge <model> picks another. A small model is cheaper
 // but was seen to call far too much "useful", so check it before trusting it.
 // --pick also runs the selection model (one small call per prompt) and scores
-// what would really have been shown.
+// what it would show.
+//
+// Not covered: a plain run does not split long prompts into sub-queries (that is
+// a model call), and every prompt gets a fresh session, with no earlier topics.
 //
 // Reads the graph in read access mode: nothing is counted as shown, no memory
 // changes. The test set holds private prompts, so it is kept outside the
@@ -35,12 +39,13 @@ import { lexicalSearch } from './daemons/lexical.js';
 import { getEmbedding, initEmbeddings, getProviderInfo } from './embeddings.js';
 import { callLLM, resolveModel } from './llm.js';
 import { livePredicate, vectorTopK } from './namespaces.js';
-import { TOP_K, scoreRanking, scoreShown, compare } from './recall-score.js';
+import { TOP_K, ndcg, scoreRanking, scoreShown, compare } from './recall-score.js';
 
 const DIR = process.env.UNDERTOW_EVAL_DIR || join(homedir(), '.undertow', 'eval');
 const CASES = join(DIR, 'cases.json');
 const EMBEDDINGS = join(DIR, 'embeddings.json');
 const HISTORY = join(DIR, 'history.jsonl');
+const PROMPTS = join(DIR, 'prompts.json');
 const POOL_EACH = 12;
 const PARALLEL = 6;
 
@@ -67,6 +72,7 @@ const used = { calls: 0, input: 0, output: 0 };
 async function callModel(...a) {
   used.calls++;
   const r = await callLLM(...a);
+  if (!r) throw new Error('a model call failed');
   used.input += r?.response?.usage?.input_tokens || 0;
   used.output += r?.response?.usage?.output_tokens || 0;
   return r;
@@ -74,6 +80,7 @@ async function callModel(...a) {
 const usage = () => `Model use: ${used.calls} calls, ${used.input} tokens in, ${used.output} out`;
 
 const embeddings = load(EMBEDDINGS, {});
+let embeddingsChanged = false;
 async function embed(text) {
   const { provider, model } = getProviderInfo();
   const key = hash(`${provider}|${model}|${text}`);
@@ -81,30 +88,42 @@ async function embed(text) {
     const v = await getEmbedding(text);
     if (!v) throw new Error('embeddings are not available: a score without them would not be comparable');
     embeddings[key] = v;
+    embeddingsChanged = true;
   }
   return embeddings[key];
 }
 
-// The real recall path, with a fresh session per prompt.
-async function recall({ prompt, cwd }, flashMode) {
+// The real recall path, with a fresh session per prompt. Recall carries on when
+// one of its searches fails, which would pass for a different ranking here, so
+// every failure is noted and the prompt is tried once more, then given up on.
+async function recall(item, flashMode, retry = true) {
+  const { prompt, cwd } = item;
   const session = { activeTopics: [], pendingFlashes: [], promptTimestamps: [], currentProject: null, researchCount: 0 };
   const failures = [];
+  const noting = (fn) => async (...a) => {
+    try { return await fn(...a); } catch (e) {
+      // Counting a memory as shown is a write, and refused: that is the point of read access mode.
+      if (e.code !== 'Neo.ClientError.Statement.AccessMode') failures.push(e.message);
+      throw e;
+    }
+  };
   await handleQuery({
-    req_body: { prompt, cwd, session_id: `eval-${flashMode}` }, session, runCypher, getEmbedding: embed,
-    callAnthropic: callModel,
+    req_body: { prompt, cwd, session_id: `eval-${flashMode}-${retry}` }, session, runCypher: noting(runCypher), getEmbedding: noting(embed),
+    callAnthropic: noting(callModel),
     embeddingsAvailable: () => true, isDaemonEnabled: () => false,
-    // Splitting a prompt into sub-queries is a model call, so only --pick does it.
     getDaemonConfig: () => ({ decomposeQueries: flashMode !== 'raw' }),
     wonder: {}, prowler: {}, flashMode,
-    log: (where, level, message) => { if (where === 'query' && /failed|error/.test(message)) failures.push(message); },
-  });
-  if (failures.length) throw new Error(failures[0]);
+    log: (where, level, message) => { if (where === 'query' && level !== 'info') failures.push(message); },
+  }).catch((e) => failures.push(e.message));
+  if (failures.length && retry) return recall(item, flashMode, false);
+  if (failures.length) throw new Error(`recall failed, so there is no score: ${failures[0]}`);
   return session.pendingFlashes.flatMap((f) => f.flashNeurons || []);
 }
 
+// Asks for more than k: memories that are not live take places in the index's answer.
 const nearest = async (prompt, k) => (await runCypher(
-  `${vectorTopK(k, livePredicate('n'))} RETURN n.name AS name ORDER BY vectorScore DESC`,
-  { embedding: await embed(prompt.substring(0, 500)), ns: null })).map((r) => r.name);
+  `${vectorTopK(50, livePredicate('n'))} RETURN n.name AS name ORDER BY vectorScore DESC`,
+  { embedding: await embed(prompt.substring(0, 500)), ns: null })).map((r) => r.name).slice(0, k);
 const words = async (prompt, k) => (await lexicalSearch({ prompt, runCypher, k })).map((r) => r.name);
 
 const JUDGE = `You grade stored memories for an AI agent's memory system. You get one prompt a person sent to the agent, and a numbered list of memories. For each memory decide what it would do for the agent answering THIS prompt.
@@ -128,7 +147,8 @@ Working directory: ${item.cwd || 'unknown'}
 
 Memories:
 ${rows.map((n, i) => `${i + 1}. ${n.name}: ${n.flash}\n   ${n.body.replace(/\s+/g, ' ')}`).join('\n')}`, 2000);
-  const text = r?.response?.content?.[0]?.text || '';
+  if (r.model !== judge) throw new Error(`${judge} was busy and ${r.model} answered: not used`);
+  const text = r.response.content?.[0]?.text || '';
   // Memories are named by number: a list of grades by position slips out of line.
   let lists;
   try { lists = JSON.parse(text.match(/\{[\s\S]*\}/)[0]); } catch { /* reported below */ }
@@ -141,18 +161,20 @@ async function gradeCommand() {
   const judge = opt('--judge') || resolveModel('summarize');
   const cases = load(CASES, []);
   const byId = new Map(cases.map((c) => [c.id, c]));
-  if (args[0] && !args[0].startsWith('--')) {
-    for (const { prompt, cwd } of JSON.parse(readFileSync(args[0], 'utf8'))) {
+  const file = args[0] && !args[0].startsWith('--') ? args[0] : PROMPTS;
+  if (file !== PROMPTS || existsSync(PROMPTS)) {
+    for (const { prompt, cwd } of JSON.parse(readFileSync(file, 'utf8'))) {
       const id = hash(`${cwd || ''}|${prompt}`);
       if (!byId.has(id)) byId.set(id, { id, prompt, cwd: cwd || null, grades: {} });
     }
   }
   const all = [...byId.values()];
+  const last = history().at(-1)?.returned || {}; // what the last run returned and nobody graded yet
   const failed = [];
   let added = 0;
   await eachInParallel(all, async (c) => {
     try {
-      const pool = new Set([...await nearest(c.prompt, POOL_EACH), ...await words(c.prompt, POOL_EACH), ...await recall(c, 'raw')]);
+      const pool = new Set([...await nearest(c.prompt, POOL_EACH), ...await words(c.prompt, POOL_EACH), ...await recall(c, 'raw'), ...(last[c.id] || [])]);
       const fresh = [...pool].filter((n) => !(n in c.grades));
       if (!fresh.length) return;
       const grades = await grade(c, fresh, judge);
@@ -175,7 +197,7 @@ function commit() {
 
 async function runCommand() {
   const cases = load(CASES, []);
-  if (!cases.length) throw new Error(`no test set in ${DIR}: run "node eval-recall.js grade <prompts.json>" first`);
+  if (!cases.length) throw new Error(`no test set in ${DIR}: run "node eval-recall.js grade" first`);
   const live = new Set((await runCypher(`MATCH (n:Neuron) WHERE ${livePredicate('n')} RETURN n.name AS name`, { ns: null })).map((r) => r.name));
   const rows = { undertow: [], nearest: [], words: [], picked: [] };
   await eachInParallel(cases, async (c) => {
@@ -188,28 +210,37 @@ async function runCommand() {
     if (args.includes('--pick')) add('picked', await recall(c, 'curated'));
   });
   const result = Object.fromEntries(['undertow', 'nearest', 'words'].map((m) => [m, scoreRanking(rows[m])]));
-  const perCase = Object.fromEntries(rows.undertow.map((r, i) => [r.id, result.undertow.perCase[i]]));
-  const past = history();
+  const past = history().at(-1);
+  const byCase = (list) => Object.fromEntries(rows.undertow.map((r) => [r.id, ndcg(list(r.id) || [], r.grades)]));
+  const top = Object.fromEntries(rows.undertow.map((r) => [r.id, r.names]));
+  const picked = Object.fromEntries(rows.picked.map((r) => [r.id, r.names]));
   const entry = {
     at: new Date().toISOString(), commit: commit(), note: opt('--note'), prompts: cases.length, memories: live.size,
-    score: result.undertow.score, found: result.undertow.found, ungraded: result.undertow.ungraded,
-    nearest: result.nearest.score, words: result.words.score,
-    ...(rows.picked.length ? { picked: scoreShown(rows.picked) } : {}), perCase,
+    score: result.undertow.score, found: result.undertow.found, nearest: result.nearest.score, words: result.words.score,
+    ...(rows.picked.length ? { picked: scoreShown(rows.picked) } : {}),
+    top, returned: Object.fromEntries(cases.map((c) => [c.id, [...new Set([...top[c.id], ...(picked[c.id] || [])])]])),
   };
   appendFileSync(HISTORY, `${JSON.stringify(entry)}\n`);
 
-  if (entry.score === null) console.log('No prompt in the test set has a useful memory, so there is nothing to score. Add more prompts.');
-  else console.log(`Recall score: ${entry.score} of 100   (${cases.length} prompts, ${live.size} memories, ${entry.commit})`);
-  if (entry.score !== null) console.log(`  finds ${entry.found}% of the useful memories in its top ${TOP_K}`);
-  if (entry.score !== null) console.log(`  for comparison: nearest by meaning alone ${entry.nearest}, matching words alone ${entry.words}`);
+  if (entry.score === null) {
+    console.log('No prompt in the test set has a useful memory, so there is nothing to score. Add more prompts.');
+  } else {
+    console.log(`Recall score: ${entry.score} of 100   (${cases.length} prompts, ${live.size} memories, ${entry.commit})`);
+    console.log(`  finds ${entry.found}% of the useful memories in its top ${TOP_K}`);
+    console.log(`  for comparison: nearest by meaning alone ${entry.nearest}, matching words alone ${entry.words}`);
+  }
   if (entry.picked) {
     const p = entry.picked;
-    console.log(`Shown to the agent: ${p.shown} memories, ${p.useful}% useful, ${p.unrelated}% unrelated`);
+    console.log(`Shown to the agent: ${p.shown} memories, ${p.useful}% useful, ${p.unrelated}% unrelated, ${p.ungraded} not graded`);
     console.log(`  something useful shown on ${p.helped}% of the prompts that have it; stayed quiet on ${p.quiet}% of the prompts that do not`);
   }
-  if (entry.ungraded) console.log(`  ${entry.ungraded} returned memories have no grade and count as unrelated: run "grade" to grade them`);
-  if (past.length) {
-    const d = compare(past.at(-1).perCase, perCase);
+  const { undertow, nearest: n, words: w } = result;
+  if (undertow.ungraded + n.ungraded + w.ungraded) {
+    console.log(`  not graded, counted as unrelated: ${undertow.ungraded} from Undertow, ${n.ungraded} nearest, ${w.ungraded} words. "grade" grades them`);
+  }
+  if (past?.top) {
+    // The last run's results are scored again with today's grades, so new grades never look like a change in recall.
+    const d = compare(byCase((id) => past.top[id]), byCase((id) => top[id]));
     console.log(`Since the last run: ${d.verdict}${d.prompts ? ` (${d.change >= 0 ? '+' : ''}${d.change}, range ${d.low} to ${d.high})` : ''}`);
   }
   console.log(usage());
@@ -225,7 +256,7 @@ function historyCommand() {
 
 const commands = { grade: gradeCommand, run: runCommand, history: historyCommand };
 try {
-  if (!commands[command]) throw new Error('usage: node eval-recall.js grade <prompts.json> | run [--pick] [--note "..."] | history');
+  if (!commands[command]) throw new Error('usage: node eval-recall.js grade [prompts.json] | run [--pick] [--note "..."] | history');
   mkdirSync(DIR, { recursive: true });
   if (command !== 'history') await initEmbeddings();
   await commands[command]();
@@ -233,6 +264,6 @@ try {
   console.error(e.message);
   process.exitCode = 1;
 } finally {
-  if (Object.keys(embeddings).length) save(EMBEDDINGS, embeddings);
+  if (embeddingsChanged) save(EMBEDDINGS, embeddings);
   await driver.close();
 }

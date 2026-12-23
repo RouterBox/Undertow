@@ -38,7 +38,7 @@ test('shown memories: useful share, prompts helped, prompts left quiet', () => {
     { names: [], grades: { near: 1 } },
     { names: ['near'], grades: { near: 1 } },
   ]);
-  assert.deepEqual(r, { shown: 3, useful: 33.3, unrelated: 33.3, helped: 50, quiet: 50 });
+  assert.deepEqual(r, { shown: 3, ungraded: 0, useful: 33.3, unrelated: 33.3, helped: 50, quiet: 50 });
 });
 
 test('a change is called better or worse only when the prompts agree', () => {
@@ -48,6 +48,12 @@ test('a change is called better or worse only when the prompts agree', () => {
   assert.equal(compare(base, run(() => 0.2)).verdict, 'worse');
   assert.equal(compare(base, run((i) => (i % 2 ? 0.7 : 0.1))).verdict, 'no clear change');
   assert.equal(compare(base, base).verdict, 'no clear change');
+});
+
+test('a few changed prompts are never called better', () => {
+  const base = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`p${i}`, 0.4]));
+  const few = { ...base, p0: 1, p1: 1, p2: 1, p3: 1, p4: 1 };
+  assert.equal(compare(base, few).verdict, 'no clear change');
 });
 
 test('only prompts scored in both runs are compared', () => {

@@ -20,8 +20,9 @@ export function ndcg(names, grades, k = TOP_K) {
   return dcg(names.map((n) => grades[n] ?? 0)) / ideal;
 }
 
-const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
-const round = (x, d = 1) => (x === null ? null : Number(x.toFixed(d)));
+const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+const round = (x) => Number(x.toFixed(1));
+const percent = (xs) => (xs.length ? round(100 * mean(xs)) : null);
 
 /**
  * Score one ranking method.
@@ -37,8 +38,8 @@ export function scoreRanking(rows, k = TOP_K) {
     return useful.length ? [r.names.slice(0, k).filter((n) => r.grades[n] === 2).length / Math.min(k, useful.length)] : [];
   });
   return {
-    score: round(mean(perCase.filter((x) => x !== null)) === null ? null : 100 * mean(perCase.filter((x) => x !== null))),
-    found: round(mean(found) === null ? null : 100 * mean(found)),
+    score: percent(perCase.filter((x) => x !== null)),
+    found: percent(found),
     ungraded: rows.reduce((s, r) => s + r.names.slice(0, k).filter((n) => !(n in r.grades)).length, 0),
     perCase,
   };
@@ -53,9 +54,10 @@ export function scoreRanking(rows, k = TOP_K) {
 export function scoreShown(rows) {
   const shown = rows.flatMap((r) => r.names.map((n) => r.grades[n] ?? 0));
   const hasUseful = (r) => Object.values(r.grades).includes(2);
-  const pct = (xs, test) => (xs.length ? round((100 * xs.filter(test).length) / xs.length) : null);
+  const pct = (xs, test) => percent(xs.map((x) => (test(x) ? 1 : 0)));
   return {
     shown: shown.length,
+    ungraded: rows.reduce((s, r) => s + r.names.filter((n) => !(n in r.grades)).length, 0),
     useful: pct(shown, (g) => g === 2),
     unrelated: pct(shown, (g) => g === 0),
     helped: pct(rows.filter(hasUseful), (r) => r.names.some((n) => r.grades[n] === 2)),
@@ -63,10 +65,13 @@ export function scoreShown(rows) {
   };
 }
 
+const MIN_CHANGED = 6;
+
 /**
  * Is the difference between two runs real? Paired bootstrap over the prompts
  * both runs scored: the change in score points, with a 95% range.
- * verdict is 'better' or 'worse' only when the whole range is on one side of 0.
+ * verdict is 'better' or 'worse' only when the whole range is on one side of 0
+ * and at least MIN_CHANGED prompts changed: a few prompts prove nothing.
  */
 export function compare(before, after, { rounds = 4000, seed = 1 } = {}) {
   const diffs = Object.keys(after).filter((id) => typeof before[id] === 'number' && typeof after[id] === 'number')
@@ -79,6 +84,6 @@ export function compare(before, after, { rounds = 4000, seed = 1 } = {}) {
   const high = means[Math.floor(rounds * 0.975)];
   return {
     prompts: diffs.length, change: round(mean(diffs)), low: round(low), high: round(high),
-    verdict: low > 0 ? 'better' : high < 0 ? 'worse' : 'no clear change',
+    verdict: diffs.filter((d) => d !== 0).length < MIN_CHANGED ? 'no clear change' : low > 0 ? 'better' : high < 0 ? 'worse' : 'no clear change',
   };
 }
