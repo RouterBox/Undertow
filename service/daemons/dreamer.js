@@ -4,7 +4,7 @@
 import { resolveModel } from '../llm.js';
 import { createHash } from 'crypto';
 import { callWithConnectionRetry, summarizeRetryPending } from '../summarize-retry.js';
-import { nsPredicate, livePredicate } from '../namespaces.js';
+import { nsPredicate, livePredicate, recallPredicate } from '../namespaces.js';
 import { supersedeNeuron } from '../supersede.js';
 import { stripUndertowInjections } from '../strip-injections.js';
 import { coerceNodeType } from './gobble.js';
@@ -1457,7 +1457,7 @@ async function handleRehydrate({ req_body, session, runCypher, log }) {
       UNWIND $topics AS topicName
       MATCH (n:Neuron)
       WHERE (n.name = topicName OR n.flash_summary CONTAINS topicName)
-      AND ${livePredicate('n')}
+      AND ${recallPredicate('n')}
       RETURN DISTINCT n.name AS name, n.flash_summary AS flash, n.decay_score AS score
       ORDER BY score DESC LIMIT 10
     `, { topics: session.activeTopics, ns });

@@ -216,7 +216,7 @@ export function createUndertowMcpServer({ dispatch, version = '0.1.0', allowMuta
         "- update: rewrite the neuron's content (pass new `body` and/or `flash_summary`; `flash_summary` " +
         'changes also trigger a re-embed so vector search stops matching the stale text)\n' +
         '- demote: push the neuron to the archive tier (T3_archive) so it stops surfacing, without deleting ' +
-        "it — use this for 'not wrong, just no longer relevant'\n" +
+        "it — use this for 'not wrong, just no longer relevant'; only an update brings it back\n" +
         '- delete: remove the neuron entirely. Undertow refuses to delete a neuron with more than 5 ' +
         'connections (too structurally important) and will tell you to demote instead — respect that.\n\n' +
         '`reason` is mandatory on every call and is logged — always explain why the correction is needed.\n\n' +
