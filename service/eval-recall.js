@@ -2,7 +2,7 @@
 // eval-recall: how good is recall, and is it getting better or worse?
 //
 //   node eval-recall.js grade [prompts.json]   build or extend the test set (model calls)
-//   node eval-recall.js run [--pick] [--note "what changed"]   score recall
+//   node eval-recall.js run [--pick] [--note "what changed"] [--against <run>]   score recall
 //   node eval-recall.js history                every past score
 //
 // prompts.json is [{ "prompt": "...", "cwd": "..." }], by default the one in
@@ -214,7 +214,12 @@ async function runCommand() {
   const top = Object.fromEntries(rows.undertow.map((r) => [r.id, r.names]));
   // The last run that returned something else: grading and running again must not
   // compare the new code with itself.
-  const past = history().filter((e) => e.top && JSON.stringify(e.top) !== JSON.stringify(top)).at(-1);
+  // --against names a run by any part of its date, commit or note.
+  const against = opt('--against');
+  const past = history().filter((e) => e.top && (against
+    ? `${e.at} ${e.commit} ${e.note || ''}`.includes(against)
+    : JSON.stringify(e.top) !== JSON.stringify(top))).at(-1);
+  if (against && !past) throw new Error(`no earlier run matches "${against}"`);
   const picked = Object.fromEntries(rows.picked.map((r) => [r.id, r.names]));
   const entry = {
     at: new Date().toISOString(), commit: commit(), note: opt('--note'), prompts: cases.length, memories: live.size,
@@ -258,7 +263,7 @@ function historyCommand() {
 
 const commands = { grade: gradeCommand, run: runCommand, history: historyCommand };
 try {
-  if (!commands[command]) throw new Error('usage: node eval-recall.js grade [prompts.json] | run [--pick] [--note "..."] | history');
+  if (!commands[command]) throw new Error('usage: node eval-recall.js grade [prompts.json] | run [--pick] [--note "..."] [--against <run>] | history');
   mkdirSync(DIR, { recursive: true });
   if (command !== 'history') await initEmbeddings();
   await commands[command]();

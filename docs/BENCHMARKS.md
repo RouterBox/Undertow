@@ -27,6 +27,7 @@ Grades are kept, so `run` can be repeated for free.
   only said when the 95% range of the change leaves out zero. That run is
   scored again with today's grades, so grading more memories is not a change. While many
   results are not graded, run `grade` first, then `run` again.
+  `--against <part of a date, commit or note>` picks the run to compare with.
 
 A plain `run` does not split long prompts into sub-queries, and gives every
 prompt a fresh session, so changes to those parts do not show in the score. If
