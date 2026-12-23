@@ -18,5 +18,5 @@ test('every default Bolt address in the service is the IPv4 loopback', () => {
     assert.doesNotMatch(text, /bolt:\/\/localhost/, f);
     if (/bolt:\/\/127\.0\.0\.1:7687/.test(text)) withDefault.push(f);
   }
-  assert.deepEqual(withDefault.sort(), ['.env.example', 'backfill-embeddings.js', 'ingest-history.js', 'server.js', 'switch-embeddings.js']);
+  assert.deepEqual(withDefault.sort(), ['.env.example', 'backfill-embeddings.js', 'eval-recall.js', 'ingest-history.js', 'server.js', 'switch-embeddings.js']);
 });

@@ -1,5 +1,38 @@
 # Undertow Benchmarks
 
+## Score your own graph
+
+A public benchmark says little about recall on your memories and your prompts.
+`service/eval-recall.js` scores that, with the real recall code:
+
+```bash
+cd service
+node eval-recall.js grade prompts.json           # once: build the test set (model calls)
+node eval-recall.js run --note "before change"   # score it: no model calls
+node eval-recall.js run --pick                   # also score the selection model's choice
+node eval-recall.js history                      # every past score
+```
+
+`prompts.json` is `[{ "prompt": "...", "cwd": "..." }]`: use 50 or more prompts
+you really sent, including ones no memory could help with. For each, the
+memories found by Undertow, by vector search and by word search are pooled and a
+model grades them 2 (improves the answer), 1 (same subject) or 0 (unrelated).
+Grades are kept, so `run` can be repeated for free.
+
+- **Recall score** (0 to 100): how close Undertow's top 8 is to the best
+  possible order (nDCG@8), over the prompts that have a useful memory.
+- **For comparison**: plain vector search and plain word search on the same
+  prompts. If they score higher, the ranking on top of them is doing harm.
+- **Since the last run**: better, worse, or no clear change. The first two are
+  only said when the 95% range of the change leaves out zero.
+
+The graph is opened for reading only: a run does not count as a showing and
+changes no memory. The test set holds your prompts, so it is kept outside the
+repository, in `~/.undertow/eval` (`UNDERTOW_EVAL_DIR` to move it). The grades
+are a model's opinion: read a sample yourself before relying on them. To compare
+two versions of the code, run both on the same day, because memories fade and
+new ones arrive.
+
 ## LoCoMo: 74.2%
 
 Undertow scores **74.2%** on the LoCoMo long-conversational-memory benchmark
