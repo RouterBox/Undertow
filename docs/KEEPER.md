@@ -571,6 +571,10 @@ A chase lands in one namespace: the live graph by default, or the caller's own
 (`namespace` in the request, or the session's). A client in its own namespace
 chases its own neurons; holding and release exist only on the live graph.
 
+When an insight from a person's turn, or an ingest, is written under a name a held
+neuron has, the held one is renamed at once to `<name> (held <first 8 of uid>)`,
+so the new one is not refused. Other writers do not do this yet.
+
 If a live neuron has taken the name since, a chase by name means the live one.
 Release the held one by uid (`POST /undertow/chase {uid, session_id}`, the uid
 from the listing): it joins the live graph as `<name> (held <first 8 of uid>)`,

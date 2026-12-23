@@ -12,7 +12,7 @@ import { verdictToOutcome, flagNeuronForReview, applyVerdictToNeuron } from './c
 import { mapCwdToProject } from './impulse.js';
 import { gateRun } from '../downstream-gate.js';
 import { recordPursuitDay } from '../pursuit-day.js';
-import { HELD_NAMESPACE, durableKind, nodeTypeForKind, countHeld, heldUpdateName, packConnections } from '../held.js';
+import { HELD_NAMESPACE, freeHeldName, durableKind, nodeTypeForKind, countHeld, heldUpdateName, packConnections } from '../held.js';
 import { tokenize } from './lexical.js';
 import { readTail, TAIL_STEPS } from '../transcript-tail.js';
 import { turnKey as repeatKey, repeatOfEmptyTurn, noteTurn, DEFAULT_REPEAT_TURN_HOURS } from '../repeat-turn.js';
@@ -1059,6 +1059,9 @@ Analyze this turn. Return JSON with insights, train_of_thought, and flash_result
       }
       if (existing.length > 0 && fromUpdate && !renamed) updateFate.nameTaken++;
       if (existing.length === 0 || renamed) {
+        // Names are unique across the graph: a held neuron with this name gives
+        // way to a person's insight, never to an agent's.
+        if (!agentSession && !held) await freeHeldName({ runCypher, name, log });
         const eventDate = typeof insight.event_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(insight.event_date) ? insight.event_date : null;
         await runCypher(`
             CREATE (n:Neuron {

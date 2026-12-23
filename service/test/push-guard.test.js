@@ -1295,7 +1295,9 @@ test('a guard-allow line that matches an empty line refuses the push and is name
     writeFileSync(join(r.hooks, 'guard-allow'), `# allowed\n^fine$\n${line}\n`);
     const out = guard(r);
     assert.equal(out.status, 1, line);
-    assert.ok(out.err.includes(`the line '${line}' of `) && out.err.includes('matches an empty line'), out.err);
+    // BSD grep (macOS) refuses 'zebra|' as an expression: still refused, for that reason.
+    assert.ok(out.err.includes(`the line '${line}' of `), out.err);
+    assert.match(out.err, line === 'zebra|' ? /matches an empty line|not a valid extended regular expression/ : /matches an empty line/);
     assert.ok(!out.err.includes('path under a user folder'), 'it stops before searching');
   }
   // A line that needs at least one character keeps working.

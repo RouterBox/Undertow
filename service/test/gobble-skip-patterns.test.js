@@ -55,3 +55,20 @@ test('a missing, malformed or blank list skips nothing', async () => {
   assert.equal((await ingest({ skipCommandPatterns: 'speak.py' })).asked.length, 1, 'a string is not a list');
   assert.equal((await ingest({ skipCommandPatterns: ['', null] })).asked.length, 1, 'an empty entry matches nothing');
 });
+
+test('a new neuron frees its name from a held one before the write; a quarantined write does not', async () => {
+  const run = async (writeNamespace) => {
+    const calls = [];
+    await ingest({
+      runCypher: async (q, p) => { calls.push({ q, p }); return []; },
+      callAnthropic: async (model) => ({ model, response: { content: [{ text: JSON.stringify({ action: 'create', neuron: { name: 'Bread proofs overnight', node_type: 'fact', flash_summary: 'Cold proof, 12 hours', body: 'In the fridge.' } }) }] } }),
+      writeNamespace
+    });
+    return { frees: calls.findIndex(c => /SET n\.name = n\.name \+ ' \(held '/.test(c.q)), creates: calls.findIndex(c => /CREATE \(n:Neuron/.test(c.q)) };
+  };
+  const live = await run(null);
+  assert.ok(live.frees >= 0 && live.creates > live.frees, JSON.stringify(live));
+  const held = await run('quarantine');
+  assert.equal(held.frees, -1);
+  assert.ok(held.creates >= 0);
+});

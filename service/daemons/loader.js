@@ -46,7 +46,7 @@ export const LOCAL_CONFIG_PATH = process.env.UNDERTOW_DAEMON_CONFIG || (IN_TEST_
 // `enabled` values of the shipped file (a test compares them).
 export const BUILT_IN_DEFAULTS = Object.freeze({
   daemons: {
-    impulse: { enabled: true }, gobble: {}, spider: { enabled: true }, wonder: { enabled: true },
+    impulse: { enabled: true }, dreamer: {}, gobble: {}, spider: { enabled: true }, wonder: { enabled: true },
     prowler: { enabled: true }, janitor: { enabled: true }, keeper: { enabled: true },
     tapestry: { enabled: true }, vaultwatch: { enabled: false },
   },
@@ -162,8 +162,9 @@ function badRequest(message) {
  * call throws, so a broken file is repaired by hand rather than overwritten.
  * Concurrent calls in this process are applied one after another, and the file
  * is replaced in one step (written beside itself, then renamed), so a reader
- * or a crash never sees half a file. `patch` must be a JSON object: anything
- * else throws an error with status 400. Returns the merged config.
+ * or a crash never sees half a file. `patch` must be a JSON object
+ * and `name` a daemon the defaults or the local file has: anything else throws an
+ * error with status 400. Returns the merged config.
  */
 export async function saveDaemonConfig(name, patch, { defaultPath = DEFAULT_CONFIG_PATH, localPath = LOCAL_CONFIG_PATH } = {}) {
   if (!localPath) throw new Error('no local daemon config file in a test run (set UNDERTOW_DAEMON_CONFIG)');
@@ -173,6 +174,9 @@ export async function saveDaemonConfig(name, patch, { defaultPath = DEFAULT_CONF
     if (local.error) throw new Error(`${localPath} is not valid JSON (${local.error}): fix or remove it, then retry`);
     const next = local.value || {};
     if (!isObject(next.daemons)) next.daemons = {};
+    const shipped = (await readConfigFile(defaultPath)).value?.daemons;
+    const known = [BUILT_IN_DEFAULTS.daemons, shipped, next.daemons].some(d => isObject(d) && Object.hasOwn(d, name));
+    if (!known) throw badRequest(`unknown daemon: ${String(name).slice(0, 60)}`);
     next.daemons[name] = { ...(isObject(next.daemons[name]) ? next.daemons[name] : {}), ...patch };
     const tmp = `${localPath}.${process.pid}.tmp`;
     try {

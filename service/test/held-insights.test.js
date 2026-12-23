@@ -180,6 +180,20 @@ test('agent session: the name check covers the live graph and the held tier', as
   assert.deepEqual(check.p, { name: 'Restore a backup', ns: null, held: HELD_NAMESPACE });
 });
 
+test('a held neuron gives up its name to an insight from a person\'s turn, just before the write; an agent insight never takes one', async () => {
+  const isFree = (c) => /SET n\.name = n\.name \+ ' \(held '/.test(c.q);
+  const human = await summarize({ agentSession: false });
+  assert.ok(human.created.length > 0);
+  for (const p of human.created) {
+    const at = human.calls.findIndex(c => isFree(c) && c.p.name === p.name);
+    assert.ok(at >= 0, p.name);
+    assert.equal(human.calls[at].p.held, HELD_NAMESPACE);
+    assert.ok(human.calls.findIndex(c => /CREATE \(n:Neuron/.test(c.q) && c.p.name === p.name) > at);
+  }
+  const agent = await summarize({ agentSession: true });
+  assert.equal(agent.calls.filter(isFree).length, 0);
+});
+
 test('agent session in its own namespace: strict rule applies, the namespace is kept', async () => {
   const r = await summarize({ agentSession: true, namespace: 'work' });
   assert.equal(r.created.length, 3);
