@@ -63,16 +63,31 @@ test('only prompts scored in both runs are compared', () => {
   assert.equal(compare({ a: 1 }, { b: 1 }).verdict, 'not comparable');
 });
 
-test('a graph that learned something is not worse: prompts with an ungraded result are left out and counted', () => {
-  const cases = Array.from({ length: 20 }, (_, i) => ({ id: `p${i}`, grades }));
-  const run = (names) => Object.fromEntries(cases.map((c) => [c.id, names]));
-  const learned = { ...run(['good', 'near']), ...Object.fromEntries(cases.slice(0, 10).map((c) => [c.id, ['new', 'good', 'near']])) };
-  const same = compareRuns(run(['good', 'near']), learned, cases);
-  assert.deepEqual([same.verdict, same.prompts, same.ungraded], ['no clear change', 10, 10]);
-  // Once graded, a memory that pushes the useful one down does count.
-  const asBad = cases.map((c) => ({ ...c, grades: { ...grades, new: 0 } }));
-  const graded = compareRuns(run(['good', 'near']), learned, asBad);
-  assert.deepEqual([graded.verdict, graded.ungraded], ['worse', 0]);
+const twenty = Array.from({ length: 20 }, (_, i) => ({ id: `p${i}`, grades }));
+const all = (names) => Object.fromEntries(twenty.map((c) => [c.id, names]));
+const some = (n, names, rest) => ({ ...all(rest), ...Object.fromEntries(twenty.slice(0, n).map((c) => [c.id, names])) });
+
+test('a graph that learned something is not called worse, nor better, until the new memory is graded', () => {
+  const learned = compareRuns(all(['good', 'near']), some(10, ['new', 'good', 'near'], ['good', 'near']), twenty);
+  assert.match(learned.verdict, /not clear until/);
+  assert.equal(learned.ungraded, 10);
+  assert.ok(learned.low < 0 && learned.high >= 0);
+  const forgot = compareRuns(some(10, ['old', 'good', 'near'], ['good', 'near']), all(['good', 'near']), twenty);
+  assert.match(forgot.verdict, /not clear until/);
+  const graded = twenty.map((c) => ({ ...c, grades: { ...grades, new: 0 } }));
+  assert.equal(compareRuns(all(['good', 'near']), some(10, ['new', 'good', 'near'], ['good', 'near']), graded).verdict, 'worse');
+});
+
+test('a gain on a few prompts does not hide ungraded results on the others', () => {
+  const r = compareRuns(all(['near', 'good']), some(8, ['good', 'near'], ['junk1', 'junk2']), twenty);
+  assert.notEqual(r.verdict, 'better');
+});
+
+test('a verdict stands when the grade could not change it, and below the cut nothing matters', () => {
+  const r = compareRuns(all(['bad', 'near']), some(1, ['good', 'near', 'new'], ['good', 'near']), twenty);
+  assert.deepEqual([r.verdict, r.ungraded], ['better', 1]);
+  const long = ['good', 'near', 'bad', 'bad', 'bad', 'bad', 'bad', 'bad', 'new'];
+  assert.equal(compareRuns(all(['good', 'near']), all(long), twenty).ungraded, 0);
 });
 
 test('a prompt the other run did not have, or with nothing useful, is not compared', () => {

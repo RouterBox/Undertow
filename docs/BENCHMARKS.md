@@ -25,9 +25,9 @@ Grades are kept, so `run` can be repeated for free.
   prompts. If they score higher, the ranking on top of them is doing harm.
 - **Against** the last run that returned something else: better, worse, or no clear change. The first two are
   only said when the 95% range of the change leaves out zero. That run is
-  scored again with today's grades, so grading more memories is not a change. A prompt
-  where either run returned an ungraded memory is left out and counted: run `grade`,
-  then `run` again, to bring it back. The graph learns new memories, so do this now and then.
+  scored again with today's grades, so grading more memories is not a change. The graph
+  learns new memories, and one that is not graded yet may be useful or not: when that
+  could change the verdict, the run says so. Then run `grade`, and `run` again.
   `--against <part of a date, commit or note>` picks the run to compare with.
 
 A plain `run` does not split long prompts into sub-queries, and gives every

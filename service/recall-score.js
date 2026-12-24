@@ -6,7 +6,7 @@
 //   0  unrelated
 // A name with no grade is counted as 0 and reported, so a change that surfaces
 // memories nobody graded shows up as "ungraded" instead of as a silent loss.
-// Between two runs that is not enough: compareRuns leaves such a prompt out.
+// Between two runs that is not enough: see compareRuns.
 
 export const TOP_K = 8;
 
@@ -68,15 +68,29 @@ export function scoreShown(rows) {
 
 /**
  * Compare two runs' results ({ id: [...ranked names] }) under the same grades.
- * cases: [{ id, grades }]. A prompt where either run returned a memory nobody
- * graded is left out and counted in `ungraded`: the memory may be new and
- * useful, so counting it as 0 would call a graph that learned something worse.
+ * cases: [{ id, grades }]. A memory nobody graded may be useless or useful, so
+ * the comparison is made twice: with the grades that suit the later run least,
+ * and with those that suit it best. A verdict stands only if both agree. The
+ * range runs from the low end of the one to the high end of the other.
+ * `ungraded` counts the prompts that had such a memory.
  */
 export function compareRuns(before, after, cases, k = TOP_K) {
   const both = cases.filter((c) => before[c.id] && after[c.id] && ndcg([], c.grades) !== null);
-  const graded = both.filter((c) => [...before[c.id].slice(0, k), ...after[c.id].slice(0, k)].every((n) => n in c.grades));
-  const scores = (run) => Object.fromEntries(graded.map((c) => [c.id, ndcg(run[c.id], c.grades, k)]));
-  return { ...compare(scores(before), scores(after)), ungraded: both.length - graded.length };
+  const unknown = (c) => [...new Set([...before[c.id].slice(0, k), ...after[c.id].slice(0, k)])].filter((n) => !(n in c.grades));
+  const place = (names, n) => (names.slice(0, k).includes(n) ? names.indexOf(n) : k);
+  const assuming = (suitsAfter) => {
+    const scores = (run) => Object.fromEntries(both.map((c) => {
+      const guessed = unknown(c).map((n) => [n, (place(after[c.id], n) < place(before[c.id], n)) === suitsAfter ? 2 : 0]);
+      return [c.id, ndcg(run[c.id], { ...c.grades, ...Object.fromEntries(guessed) }, k)];
+    }));
+    return compare(scores(before), scores(after));
+  };
+  const [least, best] = [assuming(false), assuming(true)];
+  return {
+    prompts: least.prompts, ungraded: both.filter((c) => unknown(c).length).length,
+    low: least.low, high: best.high, change: least.change === best.change ? least.change : null,
+    verdict: least.verdict === best.verdict ? least.verdict : 'not clear until the new memories are graded',
+  };
 }
 
 const MIN_CHANGED = 6;
