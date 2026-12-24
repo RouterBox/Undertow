@@ -6,18 +6,19 @@
 //   0  unrelated
 // A name with no grade is counted as 0 and reported, so a change that surfaces
 // memories nobody graded shows up as "ungraded" instead of as a silent loss.
+// Between two runs that is not enough: see compareRuns.
 
 export const TOP_K = 8;
 
 const gain = (g) => 2 ** g - 1;
+const dcg = (gs, k) => gs.slice(0, k).reduce((s, g, i) => s + gain(g) / Math.log2(i + 2), 0);
 
 /** nDCG@k: 1 when the best-graded memories fill the top places in order. null when nothing is worth showing. */
 export function ndcg(names, grades, k = TOP_K) {
-  const dcg = (gs) => gs.slice(0, k).reduce((s, g, i) => s + gain(g) / Math.log2(i + 2), 0);
   const useful = Object.values(grades).filter((g) => g === 2);
   if (!useful.length) return null;
-  const ideal = dcg(Object.values(grades).sort((a, b) => b - a));
-  return dcg(names.map((n) => grades[n] ?? 0)) / ideal;
+  const ideal = dcg(Object.values(grades).sort((a, b) => b - a), k);
+  return dcg(names.map((n) => grades[n] ?? 0), k) / ideal;
 }
 
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -62,6 +63,46 @@ export function scoreShown(rows) {
     unrelated: pct(shown, (g) => g === 0),
     helped: pct(rows.filter(hasUseful), (r) => r.names.some((n) => r.grades[n] === 2)),
     quiet: pct(rows.filter((r) => !hasUseful(r)), (r) => r.names.length === 0),
+  };
+}
+
+/**
+ * The lowest and highest change in nDCG@k from one ranking to another, over
+ * every grade the ungraded memories in them could turn out to have.
+ */
+export function changeBounds(before, after, grades, k = TOP_K) {
+  const [was, is] = [before.slice(0, k), after.slice(0, k)];
+  const discount = (names, n) => (names.includes(n) ? 1 / Math.log2(names.indexOf(n) + 2) : 0);
+  const names = [...new Set([...was, ...is])];
+  const unknown = names.filter((n) => !(n in grades));
+  const moved = (n) => discount(is, n) - discount(was, n);
+  const known = names.reduce((s, n) => s + gain(grades[n] ?? 0) * moved(n), 0);
+  // An ungraded memory counts most, for or against, as a 2; the best possible
+  // order, which the change is divided by, is worth most when all of them are.
+  const ideal = (g) => dcg([...Object.values(grades), ...unknown.map(() => g)].sort((a, b) => b - a), k);
+  const bound = (sign) => {
+    const change = known + unknown.reduce((s, n) => s + gain(2) * sign * Math.max(0, sign * moved(n)), 0);
+    return Math.abs(change) < 1e-9 ? 0 : change / ideal(change * sign > 0 ? 0 : 2);
+  };
+  return { low: bound(-1), high: bound(1), ungraded: unknown.length };
+}
+
+/**
+ * Compare two runs' results ({ id: [...ranked names] }) under the same grades.
+ * cases: [{ id, grades }]. A memory nobody graded may be useless or useful, so
+ * a verdict is given only if it is the same for the lowest and the highest
+ * change each prompt could have. `low` and `high` cover both; `ungraded` counts
+ * the prompts that had such a memory.
+ */
+export function compareRuns(before, after, cases, k = TOP_K) {
+  const bounds = cases.filter((c) => before[c.id] && after[c.id] && ndcg([], c.grades) !== null)
+    .map((c) => [c.id, changeBounds(before[c.id], after[c.id], c.grades, k)]);
+  const against0 = (end) => compare(Object.fromEntries(bounds.map(([id]) => [id, 0])), Object.fromEntries(bounds.map(([id, b]) => [id, b[end]])));
+  const [least, most] = [against0('low'), against0('high')];
+  return {
+    prompts: least.prompts, ungraded: bounds.filter(([, b]) => b.ungraded).length,
+    low: least.low, high: most.high, change: least.change === most.change ? least.change : null,
+    verdict: least.verdict === most.verdict ? least.verdict : 'not clear until the new memories are graded',
   };
 }
 
