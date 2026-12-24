@@ -6,6 +6,7 @@
 //   0  unrelated
 // A name with no grade is counted as 0 and reported, so a change that surfaces
 // memories nobody graded shows up as "ungraded" instead of as a silent loss.
+// Between two runs that is not enough: compareRuns leaves such a prompt out.
 
 export const TOP_K = 8;
 
@@ -63,6 +64,19 @@ export function scoreShown(rows) {
     helped: pct(rows.filter(hasUseful), (r) => r.names.some((n) => r.grades[n] === 2)),
     quiet: pct(rows.filter((r) => !hasUseful(r)), (r) => r.names.length === 0),
   };
+}
+
+/**
+ * Compare two runs' results ({ id: [...ranked names] }) under the same grades.
+ * cases: [{ id, grades }]. A prompt where either run returned a memory nobody
+ * graded is left out and counted in `ungraded`: the memory may be new and
+ * useful, so counting it as 0 would call a graph that learned something worse.
+ */
+export function compareRuns(before, after, cases, k = TOP_K) {
+  const both = cases.filter((c) => before[c.id] && after[c.id] && ndcg([], c.grades) !== null);
+  const graded = both.filter((c) => [...before[c.id].slice(0, k), ...after[c.id].slice(0, k)].every((n) => n in c.grades));
+  const scores = (run) => Object.fromEntries(graded.map((c) => [c.id, ndcg(run[c.id], c.grades, k)]));
+  return { ...compare(scores(before), scores(after)), ungraded: both.length - graded.length };
 }
 
 const MIN_CHANGED = 6;

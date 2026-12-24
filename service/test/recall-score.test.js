@@ -1,7 +1,7 @@
 // The recall score: ranking quality, what was shown, and whether a change is real.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ndcg, scoreRanking, scoreShown, compare } from '../recall-score.js';
+import { ndcg, scoreRanking, scoreShown, compare, compareRuns } from '../recall-score.js';
 
 const grades = { good: 2, near: 1, bad: 0 };
 
@@ -61,4 +61,22 @@ test('only prompts scored in both runs are compared', () => {
   assert.equal(d.prompts, 1);
   assert.equal(d.change, 20);
   assert.equal(compare({ a: 1 }, { b: 1 }).verdict, 'not comparable');
+});
+
+test('a graph that learned something is not worse: prompts with an ungraded result are left out and counted', () => {
+  const cases = Array.from({ length: 20 }, (_, i) => ({ id: `p${i}`, grades }));
+  const run = (names) => Object.fromEntries(cases.map((c) => [c.id, names]));
+  const learned = { ...run(['good', 'near']), ...Object.fromEntries(cases.slice(0, 10).map((c) => [c.id, ['new', 'good', 'near']])) };
+  const same = compareRuns(run(['good', 'near']), learned, cases);
+  assert.deepEqual([same.verdict, same.prompts, same.ungraded], ['no clear change', 10, 10]);
+  // Once graded, a memory that pushes the useful one down does count.
+  const asBad = cases.map((c) => ({ ...c, grades: { ...grades, new: 0 } }));
+  const graded = compareRuns(run(['good', 'near']), learned, asBad);
+  assert.deepEqual([graded.verdict, graded.ungraded], ['worse', 0]);
+});
+
+test('a prompt the other run did not have, or with nothing useful, is not compared', () => {
+  const cases = [{ id: 'a', grades }, { id: 'b', grades }, { id: 'c', grades: { bad: 0 } }];
+  const r = compareRuns({ a: ['good'], c: ['new'] }, { a: ['good'], b: ['good'], c: ['bad'] }, cases);
+  assert.deepEqual([r.prompts, r.ungraded], [1, 0]);
 });

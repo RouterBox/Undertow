@@ -39,7 +39,7 @@ import { lexicalSearch } from './daemons/lexical.js';
 import { getEmbedding, initEmbeddings, getProviderInfo } from './embeddings.js';
 import { callLLM, resolveModel } from './llm.js';
 import { livePredicate, vectorTopK } from './namespaces.js';
-import { TOP_K, ndcg, scoreRanking, scoreShown, compare } from './recall-score.js';
+import { TOP_K, scoreRanking, scoreShown, compareRuns } from './recall-score.js';
 
 const DIR = process.env.UNDERTOW_EVAL_DIR || join(homedir(), '.undertow', 'eval');
 const CASES = join(DIR, 'cases.json');
@@ -211,7 +211,6 @@ async function runCommand() {
   });
   for (const list of Object.values(rows)) list.sort((a, b) => a.id.localeCompare(b.id)); // same order every run
   const result = Object.fromEntries(['undertow', 'nearest', 'words'].map((m) => [m, scoreRanking(rows[m])]));
-  const byCase = (list) => Object.fromEntries(rows.undertow.map((r) => [r.id, list(r.id) ? ndcg(list(r.id), r.grades) : null]));
   const top = Object.fromEntries(rows.undertow.map((r) => [r.id, r.names]));
   // The last run that returned something else: grading and running again must not
   // compare the new code with itself.
@@ -248,8 +247,10 @@ async function runCommand() {
   }
   if (past) {
     // Its results are scored again with today's grades, so new grades never look like a change in recall.
-    const d = compare(byCase((id) => past.top[id]?.filter((n) => live.has(n))), byCase((id) => top[id]));
+    const before = Object.fromEntries(Object.entries(past.top).map(([id, names]) => [id, names.filter((n) => live.has(n))]));
+    const d = compareRuns(before, top, rows.undertow);
     console.log(`Against ${past.at.slice(0, 16).replace('T', ' ')} ${past.commit}${past.note ? ` "${past.note}"` : ''}: ${d.verdict}${d.prompts ? ` (${d.change >= 0 ? '+' : ''}${d.change}, range ${d.low} to ${d.high})` : ''}`);
+    if (d.ungraded) console.log(`  ${d.ungraded} prompts left out of that comparison: they returned memories nobody graded. "grade" brings them back`);
   }
   console.log(usage());
 }
