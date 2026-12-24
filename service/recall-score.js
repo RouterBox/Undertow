@@ -11,14 +11,14 @@
 export const TOP_K = 8;
 
 const gain = (g) => 2 ** g - 1;
+const dcg = (gs, k) => gs.slice(0, k).reduce((s, g, i) => s + gain(g) / Math.log2(i + 2), 0);
 
 /** nDCG@k: 1 when the best-graded memories fill the top places in order. null when nothing is worth showing. */
 export function ndcg(names, grades, k = TOP_K) {
-  const dcg = (gs) => gs.slice(0, k).reduce((s, g, i) => s + gain(g) / Math.log2(i + 2), 0);
   const useful = Object.values(grades).filter((g) => g === 2);
   if (!useful.length) return null;
-  const ideal = dcg(Object.values(grades).sort((a, b) => b - a));
-  return dcg(names.map((n) => grades[n] ?? 0)) / ideal;
+  const ideal = dcg(Object.values(grades).sort((a, b) => b - a), k);
+  return dcg(names.map((n) => grades[n] ?? 0), k) / ideal;
 }
 
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -67,29 +67,42 @@ export function scoreShown(rows) {
 }
 
 /**
+ * The lowest and highest change in nDCG@k from one ranking to another, over
+ * every grade the ungraded memories in them could turn out to have.
+ */
+export function changeBounds(before, after, grades, k = TOP_K) {
+  const [was, is] = [before.slice(0, k), after.slice(0, k)];
+  const discount = (names, n) => (names.includes(n) ? 1 / Math.log2(names.indexOf(n) + 2) : 0);
+  const names = [...new Set([...was, ...is])];
+  const unknown = names.filter((n) => !(n in grades));
+  const moved = (n) => discount(is, n) - discount(was, n);
+  const known = names.reduce((s, n) => s + gain(grades[n] ?? 0) * moved(n), 0);
+  // An ungraded memory counts most, for or against, as a 2; the best possible
+  // order, which the change is divided by, is worth most when all of them are.
+  const ideal = (g) => dcg([...Object.values(grades), ...unknown.map(() => g)].sort((a, b) => b - a), k);
+  const bound = (sign) => {
+    const change = known + unknown.reduce((s, n) => s + gain(2) * sign * Math.max(0, sign * moved(n)), 0);
+    return change / ideal(change * sign > 0 ? 0 : 2);
+  };
+  return { low: bound(-1), high: bound(1), ungraded: unknown.length };
+}
+
+/**
  * Compare two runs' results ({ id: [...ranked names] }) under the same grades.
  * cases: [{ id, grades }]. A memory nobody graded may be useless or useful, so
- * the comparison is made twice: with the grades that suit the later run least,
- * and with those that suit it best. A verdict stands only if both agree. The
- * range runs from the low end of the one to the high end of the other.
- * `ungraded` counts the prompts that had such a memory.
+ * a verdict is given only if it is the same for the lowest and the highest
+ * change each prompt could have. `low` and `high` cover both; `ungraded` counts
+ * the prompts that had such a memory.
  */
 export function compareRuns(before, after, cases, k = TOP_K) {
-  const both = cases.filter((c) => before[c.id] && after[c.id] && ndcg([], c.grades) !== null);
-  const unknown = (c) => [...new Set([...before[c.id].slice(0, k), ...after[c.id].slice(0, k)])].filter((n) => !(n in c.grades));
-  const place = (names, n) => (names.slice(0, k).includes(n) ? names.indexOf(n) : k);
-  const assuming = (suitsAfter) => {
-    const scores = (run) => Object.fromEntries(both.map((c) => {
-      const guessed = unknown(c).map((n) => [n, (place(after[c.id], n) < place(before[c.id], n)) === suitsAfter ? 2 : 0]);
-      return [c.id, ndcg(run[c.id], { ...c.grades, ...Object.fromEntries(guessed) }, k)];
-    }));
-    return compare(scores(before), scores(after));
-  };
-  const [least, best] = [assuming(false), assuming(true)];
+  const bounds = cases.filter((c) => before[c.id] && after[c.id] && ndcg([], c.grades) !== null)
+    .map((c) => [c.id, changeBounds(before[c.id], after[c.id], c.grades, k)]);
+  const against0 = (end) => compare(Object.fromEntries(bounds.map(([id]) => [id, 0])), Object.fromEntries(bounds.map(([id, b]) => [id, b[end]])));
+  const [least, most] = [against0('low'), against0('high')];
   return {
-    prompts: least.prompts, ungraded: both.filter((c) => unknown(c).length).length,
-    low: least.low, high: best.high, change: least.change === best.change ? least.change : null,
-    verdict: least.verdict === best.verdict ? least.verdict : 'not clear until the new memories are graded',
+    prompts: least.prompts, ungraded: bounds.filter(([, b]) => b.ungraded).length,
+    low: least.low, high: most.high, change: least.change === most.change ? least.change : null,
+    verdict: least.verdict === most.verdict ? least.verdict : 'not clear until the new memories are graded',
   };
 }
 
