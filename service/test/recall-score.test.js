@@ -129,3 +129,9 @@ test('an ungraded memory in the same place in both runs still widens the range, 
   const mixed = compareRuns(run(['u', 'near', 'good'], ['u', 'good', 'near']), run(['u', 'good', 'near'], ['u', 'near', 'good']), cases);
   assert.match(mixed.verdict, /not clear until/);
 });
+
+test('equally graded memories trading places is no change, also after rounding', () => {
+  const cases = twenty.map((c) => ({ ...c, grades: { good: 2, x: 1, y: 1, z: 1 } }));
+  const r = compareRuns(all(['x', 'good', 'y', 'z']), all(['y', 'good', 'z', 'x']), cases);
+  assert.deepEqual([r.verdict, r.change], ['no clear change', 0]);
+});

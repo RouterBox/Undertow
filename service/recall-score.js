@@ -82,7 +82,7 @@ export function changeBounds(before, after, grades, k = TOP_K) {
   const ideal = (g) => dcg([...Object.values(grades), ...unknown.map(() => g)].sort((a, b) => b - a), k);
   const bound = (sign) => {
     const change = known + unknown.reduce((s, n) => s + gain(2) * sign * Math.max(0, sign * moved(n)), 0);
-    return change / ideal(change * sign > 0 ? 0 : 2);
+    return Math.abs(change) < 1e-9 ? 0 : change / ideal(change * sign > 0 ? 0 : 2);
   };
   return { low: bound(-1), high: bound(1), ungraded: unknown.length };
 }
